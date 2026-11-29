@@ -5,12 +5,13 @@ import { api } from '../../api.js';
 import { usePlayer } from '../../context/PlayerContext.jsx';
 import { useDialog, hasOpenDialog } from '../../hooks/useDialog.js';
 import { LyricsContent } from './LyricsContent.jsx';
+import { KawarpAmbience } from './KawarpAmbience.jsx';
 import { PlaybackArtwork, PlaybackIdentity, PlaybackTimeline, PlaybackTransport } from './PlaybackDetails.jsx';
 import { SleepTimer } from './SleepTimer.jsx';
 export { SleepTimer } from './SleepTimer.jsx';
 
 export function NowPlaying({ onGoToAlbum, onGoToArtist }) {
-  const { currentTrack: track, queue, queueOrder, queueIndex, setQueueIndex, repeat, isNowPlayingOpen, setIsNowPlayingOpen, isLyricsOpen, setIsLyricsOpen, setPlayerView, setIsQueueOpen } = usePlayer();
+  const { currentTrack: track, isPlaying, queue, queueOrder, queueIndex, setQueueIndex, repeat, isNowPlayingOpen, setIsNowPlayingOpen, isLyricsOpen, setIsLyricsOpen, setPlayerView, setIsQueueOpen } = usePlayer();
   const [mobile, setMobile] = useState(() => window.innerWidth < 768);
   const open = isNowPlayingOpen && !isLyricsOpen && Boolean(track);
   const close = () => setIsNowPlayingOpen(false);
@@ -32,9 +33,11 @@ export function NowPlaying({ onGoToAlbum, onGoToArtist }) {
   const nextIndex = position >= 0 ? queueOrder[position + 1] ?? (repeat === 'all' ? queueOrder[0] : undefined) : undefined;
   const nextTrack = queue[nextIndex];
   const openQueue = () => { close(); setIsQueueOpen(true); };
+  const coverUrl = track?.cover_path ? api.coverUrl(track.cover_path) : null;
   const identity = <PlaybackIdentity onGoToArtist={onGoToArtist} onGoToAlbum={onGoToAlbum} onNavigate={close} />;
   if (mobile) return createPortal(
     <div ref={dialog} className="np-mobile" role="dialog" aria-modal="true" aria-label="Now playing" tabIndex={-1}>
+      <KawarpAmbience coverUrl={coverUrl} isPlaying={isPlaying} variant="mobile" />
       <div className="np-mobile-content">
         <header className="np-mobile-header">
           <button className="player-icon" onClick={close} aria-label="Collapse player"><ChevronDown size={24} /></button>
@@ -54,6 +57,7 @@ export function NowPlaying({ onGoToAlbum, onGoToArtist }) {
     </div>, document.body,
   );
   return <aside className="now-playing-panel" aria-label="Now playing">
+    <KawarpAmbience coverUrl={coverUrl} isPlaying={isPlaying} variant="panel" />
     <header className="np-panel-header"><h2>Now playing</h2><div>
       <button className="player-icon" onClick={() => expand('artwork')} aria-label="Expand player" title="Full player"><Maximize2 size={17} /></button>
       <button className="player-icon" onClick={close} aria-label="Close now playing"><X size={19} /></button>

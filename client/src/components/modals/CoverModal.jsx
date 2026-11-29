@@ -3,6 +3,7 @@ import { useDialog } from '../../hooks/useDialog.js';
 import { createPortal } from 'react-dom';
 import { X, ExternalLink } from 'lucide-react';
 import { api } from '../../api.js';
+import { AnimatedCover } from '../common/AnimatedCover.jsx';
 
 export function resolveCoverModalUrl(coverPath) {
   if (!coverPath) return null;
@@ -22,7 +23,7 @@ export function computeCoverModalBoxStyle(dimensions) {
   return { width, height };
 }
 
-export function CoverModal({ coverPath, title, artist, year, onClose }) {
+export function CoverModal({ albumId, coverPath, title, artist, year, onClose }) {
   const dialogRef = useDialog(true, onClose);
   const url = resolveCoverModalUrl(coverPath);
   const [dimensions, setDimensions] = useState(null);
@@ -100,20 +101,22 @@ export function CoverModal({ coverPath, title, artist, year, onClose }) {
 
         {/* Artwork Image — normalized viewport-fit frame for any cover resolution */}
         <div
-          className="cover-modal-frame flex items-center justify-center rounded-2xl sm:rounded-3xl shadow-glass-lg ring-1 ring-white/[0.12] bg-surface-950/80 overflow-hidden"
+          className="cover-modal-frame flex items-center justify-center shadow-glass-lg ring-1 ring-white/[0.12] bg-surface-950/80 overflow-hidden"
           style={boxStyle}
         >
-          <img
-            src={url}
+          <AnimatedCover
+            albumId={albumId}
+            coverSrc={url}
             alt={title || 'Cover'}
-            onLoad={(e) => {
+            onImageLoad={(e) => {
               const { naturalWidth, naturalHeight } = e.currentTarget;
               if (naturalWidth > 0 && naturalHeight > 0) {
                 setDimensions({ width: naturalWidth, height: naturalHeight });
               }
             }}
-            className="w-full h-full object-contain block rounded-2xl sm:rounded-3xl"
-            draggable="false"
+            className="w-full h-full"
+            imgClassName="w-full h-full object-contain block"
+            videoClassName="w-full h-full object-cover block"
           />
         </div>
       </div>

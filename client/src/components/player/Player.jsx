@@ -90,6 +90,6 @@ export function Player({ onGoToAlbum, onGoToArtist, onAddToPlaylist }) {
         <button className="player-icon playback-close" onClick={clearQueue} aria-label="Close player" title="Close player"><X size={16} /></button>
       </div>
     </section>
-    {showCover && track.cover_path && <CoverModal coverPath={track.cover_path} title={title} artist={track.artist} year={track.year} onClose={() => setShowCover(false)} />}
+    {showCover && track.cover_path && <CoverModal albumId={track.album_id} coverPath={track.cover_path} title={title} artist={track.artist} year={track.year} onClose={() => setShowCover(false)} />}
   </>;
 }

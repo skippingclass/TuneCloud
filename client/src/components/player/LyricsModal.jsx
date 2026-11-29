@@ -3,28 +3,20 @@ import { X, Maximize2, Minimize2, Volume2, VolumeX, ListMusic, Heart } from 'luc
 import { useDialog } from '../../hooks/useDialog.js';
 import { usePlayer } from '../../context/PlayerContext.jsx';
 import { LyricsContent, LyricsSource } from './LyricsContent.jsx';
+import { KawarpAmbience } from './KawarpAmbience.jsx';
 import { PlaybackArtwork, PlaybackIdentity, PlaybackTimeline, PlaybackTransport } from './PlaybackDetails.jsx';
 import { RangeControl } from './RangeControl.jsx';
 import { SleepTimer } from './SleepTimer.jsx';
 import { useTrackLyrics } from '../../hooks/useTrackLyrics.js';
-import { extractPalette } from '../../utils/palette.js';
 import { api } from '../../api.js';
 import { useFavorites } from '../../context/FavoritesContext.jsx';
 
 // A single full-player surface for artwork and lyrics, on both screen sizes.
 export function LyricsModal({ onGoToAlbum, onGoToArtist }) {
-  const { currentTrack, isLyricsOpen, setIsLyricsOpen, playerView, setPlayerView, volume, muted, toggleMute, setVolume, setIsQueueOpen, setIsNowPlayingOpen } = usePlayer();
+  const { currentTrack, isPlaying, isLyricsOpen, setIsLyricsOpen, playerView, setPlayerView, volume, muted, toggleMute, setVolume, setIsQueueOpen, setIsNowPlayingOpen } = usePlayer();
   const lyrics = useTrackLyrics(currentTrack, isLyricsOpen && playerView === 'lyrics');
   const { isTrackStarred, toggleFavoriteTrack } = useFavorites();
-  const [palette, setPalette] = useState(null);
-  const cover = currentTrack?.cover_path;
-  useEffect(() => {
-    if (!isLyricsOpen || !cover || typeof Image === 'undefined') return;
-    let active = true;
-    extractPalette(api.coverUrl(cover)).then(colors => { if (active) setPalette({ cover, colors }); });
-    return () => { active = false; };
-  }, [isLyricsOpen, cover]);
-  const colors = palette && palette.cover === cover ? palette.colors : null;
+  const coverUrl = currentTrack?.cover_path ? api.coverUrl(currentTrack.cover_path) : null;
   const [fullscreen, setFullscreen] = useState(false);
   const [mobile, setMobile] = useState(() => window.innerWidth < 768);
   useEffect(() => {
@@ -73,9 +65,8 @@ export function LyricsModal({ onGoToAlbum, onGoToArtist }) {
   </>;
   const starred = isTrackStarred(currentTrack.id);
   return <div ref={dialog} role="dialog" aria-modal="true" aria-label={playerView === 'lyrics' ? 'Lyrics' : 'Now playing'} tabIndex={-1}
-    className={`full-player font-lyrics ${playerView === 'lyrics' ? 'show-lyrics' : 'show-artwork'}`}
-    style={{ '--art-color-1': colors?.[0] || 'var(--theme-primary)', '--art-color-2': colors?.[1] || 'var(--theme-secondary)', '--art-color-3': colors?.[2] || colors?.[0] || 'var(--theme-primary)' }}>
-    <div className="full-player-ambience" aria-hidden="true"><i /><i /><i /><div /></div>
+    className={`full-player font-lyrics ${playerView === 'lyrics' ? 'show-lyrics' : 'show-artwork'}`}>
+    <KawarpAmbience coverUrl={coverUrl} isPlaying={isPlaying} variant="full" className="full-player-ambience" />
     <header className="full-player-header">
       <div className="full-player-source">{playerView === 'lyrics' && <LyricsSource data={lyrics.data} loading={lyrics.loading} />}</div>
       <div className="player-view-switch" role="group" aria-label="Player view">
@@ -92,7 +83,7 @@ export function LyricsModal({ onGoToAlbum, onGoToArtist }) {
           <PlaybackArtwork />
           {!mobile && <div className="full-player-cover-controls" aria-label="Playback controls">
             <button className={`full-player-cover-heart ${starred ? 'is-active' : ''}`} onClick={() => toggleFavoriteTrack(currentTrack.id)}
-              aria-label={starred ? 'Unlike track' : 'Like track'} aria-pressed={starred}><Heart size={48} fill={starred ? 'currentColor' : 'none'} /></button>
+              aria-label={starred ? 'Unlike track' : 'Like track'} aria-pressed={starred}><Heart size={20} fill={starred ? 'currentColor' : 'none'} /></button>
             <div className="full-player-volume">
               <div className="full-player-vertical-range"><RangeControl label="Volume" value={muted ? 0 : volume} onChange={setVolume} orientation="vertical" valueText={`${Math.round((muted ? 0 : volume) * 100)}%`} /></div>
               <button className="player-icon" onClick={toggleMute} aria-label={muted ? 'Unmute' : 'Mute'}>{muted || volume === 0 ? <VolumeX size={17} /> : <Volume2 size={17} />}</button>

@@ -3,15 +3,28 @@ import { api } from '../../api.js';
 import { usePlayer } from '../../context/PlayerContext.jsx';
 import { useFavorites } from '../../context/FavoritesContext.jsx';
 import { ArtistLinks } from '../common/ArtistLinks.jsx';
+import { AnimatedCover } from '../common/AnimatedCover.jsx';
 import { RangeControl } from './RangeControl.jsx';
 
 export const playbackTime = seconds => `${Math.floor(Math.max(0, seconds || 0) / 60)}:${String(Math.floor(Math.max(0, seconds || 0) % 60)).padStart(2, '0')}`;
 
 export function PlaybackArtwork() {
   const { currentTrack: track } = usePlayer();
-  return <div className="np-artwork">{track?.cover_path
-    ? <img src={api.coverUrl(track.cover_path)} alt={`Cover of ${track.album || track.title}`} draggable="false" />
-    : <Disc size={72} aria-hidden="true" />}</div>;
+
+  return (
+    <div className="np-artwork">
+      {track?.cover_path ? (
+        <AnimatedCover
+          albumId={track.album_id}
+          coverSrc={api.coverUrl(track.cover_path)}
+          alt={`Cover of ${track.album || track.title}`}
+          variant="square"
+        />
+      ) : (
+        <Disc size={72} aria-hidden="true" />
+      )}
+    </div>
+  );
 }
 
 export function PlaybackIdentity({ onGoToArtist, onGoToAlbum, onNavigate, showFavorite = true }) {

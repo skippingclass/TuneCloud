@@ -1,6 +1,6 @@
 import { useEffect, useState, useRef } from 'react';
 import { api, onTrackUpdated } from '../api.js';
-import { parseLrc } from '../utils/lyrics.js';
+import { parseLrc, parseEnhancedLrcWords } from '../utils/lyrics.js';
 
 const cache = new Map();
 onTrackUpdated(id => { cache.delete(id); });
@@ -31,11 +31,15 @@ export function useTrackLyrics(track, enabled) {
         if (controller.signal.aborted) return;
         const text = typeof response.lyrics === 'string' ? response.lyrics : '';
         const lines = response.synced ? parseLrc(text, track.duration) : [];
+        const enhancedSource = typeof response.enhancedLyrics === 'string' && response.enhancedLyrics.trim()
+          ? response.enhancedLyrics
+          : text;
+        const wordLines = response.synced ? parseEnhancedLrcWords(enhancedSource, track.duration) : null;
         if (!(lines.length ? lines.some(line => line.text.trim()) : text.trim())) {
           setResult({ trackId: id, loading: false, data: { notFound: true } });
           return;
         }
-        const data = { synced: lines.length > 0, lines, text: lines.length ? null : text, source: response.source || 'lrclib' };
+        const data = { synced: lines.length > 0, lines, wordLines, text: lines.length ? null : text, source: response.source || 'lrclib' };
         if (cache.size >= 200) cache.delete(cache.keys().next().value);
         cache.set(id, data);
         setResult({ trackId: id, loading: false, data });

@@ -158,6 +158,7 @@ export const api = {
   search: (q, opts = {}) => fetchJson(`/search?q=${encodeURIComponent(q)}`, opts),
   streamUrl: (id) => `${BASE}/stream/${id}`,
   coverUrl: (path) => path ? (path.startsWith('/api/') ? path : `${BASE}${path}`) : null,
+  albumMotionCover: (id, opts) => fetchJson(`/cover/album/${id}/motion`, opts),
   scan: ({ full = false, reextractCovers = false } = {}) =>
     fetchJson('/scan', { method: 'POST', body: JSON.stringify({ full, reextractCovers }) }),
   scanStatus: (opts) => fetchJson('/scan/status', opts),

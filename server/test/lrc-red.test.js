@@ -38,8 +38,13 @@ test('lrc.red selects matching version and duration, identifies app, and returns
     ] });
     return new Response('[ti:Test Song]\n[00:01.00]<00:01.00>First <00:01.50>line\n[00:03.00]Second line');
   } });
-  assert.deepEqual(result, { synced: true, type: 'line',
-    lyrics: '[ti:Test Song]\n[00:01.00]First line\n[00:03.00]Second line', source: 'lrc.red' });
+  assert.deepEqual(result, {
+    synced: true,
+    type: 'line',
+    lyrics: '[ti:Test Song]\n[00:01.00]First line\n[00:03.00]Second line',
+    enhancedLyrics: '[ti:Test Song]\n[00:01.00]<00:01.00>First <00:01.50>line\n[00:03.00]Second line',
+    source: 'lrc.red',
+  });
   assert.equal(requests.length, 2);
   assert.match(requests[1], /USAAA2600001\.lrc$/);
 });

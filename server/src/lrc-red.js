@@ -41,6 +41,14 @@ export function normalizeLineLrc(text) {
   return lyrics;
 }
 
+// Preserves inline `<mm:ss.xx>` word timestamps when present in enhanced LRC.
+export function normalizeEnhancedLrc(text) {
+  if (typeof text !== 'string') return null;
+  const cleaned = text.replace(/^\uFEFF/, '').trim();
+  if (!/<\d+:\d{2}(?:[.:]\d{1,3})?>/.test(cleaned)) return null;
+  return normalizeLineLrc(cleaned) ? cleaned : null;
+}
+
 async function readResponse(url, accept, { fetchImpl, timeoutMs, userAgent }) {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
@@ -84,7 +92,12 @@ async function lookup(target, options) {
     const text = await readResponse(`${ORIGIN}/s/${hit.isrc.toUpperCase()}.lrc`, 'text/plain', options);
     if (text === null) return null; // Do not retry other candidates during an outage/rate limit.
     const lyrics = normalizeLineLrc(text);
-    if (lyrics) return { synced: true, type: 'line', lyrics, source: 'lrc.red' };
+    if (lyrics) {
+      const enhancedLyrics = normalizeEnhancedLrc(text);
+      const out = { synced: true, type: 'line', lyrics, source: 'lrc.red' };
+      if (enhancedLyrics) out.enhancedLyrics = enhancedLyrics;
+      return out;
+    }
   }
   return null;
 }

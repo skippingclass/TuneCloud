@@ -1043,11 +1043,26 @@ export default async function trackRoutes(fastify) {
       trackAlbum = rows[0].album || null;
       trackLyricsKey = rows[0].lyrics_key;
       const cached = await query(
-        'SELECT synced, type, lyrics, source, updated_at FROM track_lyrics WHERE track_id = $1 AND metadata_key = $2',
+        'SELECT synced, type, lyrics, enhanced_lyrics, source, updated_at FROM track_lyrics WHERE track_id = $1 AND metadata_key = $2',
         [trackId, trackLyricsKey]);
       if (cached.rows[0]?.synced) {
-        const { synced, type, lyrics, source } = cached.rows[0];
-        return { synced, type, lyrics, source };
+        let { synced, type, lyrics, enhanced_lyrics: enhancedLyrics, source } = cached.rows[0];
+        // One-time backfill for pre-migration lrc.red rows that had word timestamps stripped.
+        if (source === 'lrc.red' && enhancedLyrics === null && trackTitle) {
+          const refreshed = await fetchLrcRedLyrics({
+            title: trackTitle, artist: trackArtist, album: trackAlbum, duration: trackDuration,
+          });
+          if (refreshed) {
+            enhancedLyrics = refreshed.enhancedLyrics || '';
+            await query(
+              'UPDATE track_lyrics SET enhanced_lyrics = $1, updated_at = NOW() WHERE track_id = $2',
+              [enhancedLyrics, trackId]
+            );
+          }
+        }
+        const out = { synced, type, lyrics, source };
+        if (enhancedLyrics) out.enhancedLyrics = enhancedLyrics;
+        return out;
       }
       if (cached.rows[0]?.lyrics?.trim()) {
         cachedPlain = cached.rows[0];
@@ -1134,17 +1149,24 @@ export default async function trackRoutes(fastify) {
 
   async function saveLyricsToDb(trackId, result, metadataKey) {
     try {
+      const enhancedValue =
+        typeof result.enhancedLyrics === 'string'
+          ? result.enhancedLyrics
+          : result.source === 'lrc.red'
+            ? ''
+            : null;
       await query(
-        `INSERT INTO track_lyrics (track_id, synced, type, lyrics, source, metadata_key, updated_at)
-         VALUES ($1, $2, $3, $4, $5, $6, NOW())
+        `INSERT INTO track_lyrics (track_id, synced, type, lyrics, enhanced_lyrics, source, metadata_key, updated_at)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, NOW())
          ON CONFLICT (track_id) DO UPDATE SET
            synced = EXCLUDED.synced,
            type = EXCLUDED.type,
            lyrics = EXCLUDED.lyrics,
+           enhanced_lyrics = EXCLUDED.enhanced_lyrics,
            source = EXCLUDED.source,
            metadata_key = EXCLUDED.metadata_key,
            updated_at = NOW()`,
-        [trackId, !!result.synced, result.type || 'plain', result.lyrics, result.source || 'lrclib', metadataKey]
+        [trackId, !!result.synced, result.type || 'plain', result.lyrics, enhancedValue, result.source || 'lrclib', metadataKey]
       );
     } catch {}
   }

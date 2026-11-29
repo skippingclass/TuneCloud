@@ -6,6 +6,7 @@ import { Play, Pause, Shuffle, Heart, ArrowLeft, Disc, Clock, Loader2, Maximize2
 import { api, onTrackUpdated } from '../api.js';
 import { TrackRow } from '../components/cards/TrackRow.jsx';
 import { CoverModal } from '../components/modals/CoverModal.jsx';
+import { AnimatedCover } from '../components/common/AnimatedCover.jsx';
 import { MoreByArtist } from '../components/MoreByArtist.jsx';
 import { usePlayer } from '../context/PlayerContext.jsx';
 import { useFavorites } from '../context/FavoritesContext.jsx';
@@ -149,20 +150,22 @@ export function AlbumDetailView({
         {/* Large Cover */}
         <div
           onClick={() => resolvedAlbum.cover_path && setShowCoverModal(true)}
-          className={`w-40 h-40 sm:w-56 sm:h-56 rounded-2xl overflow-hidden bg-surface-900 shrink-0 ring-1 ring-white/[0.12] shadow-glass-lg relative z-10 group ${
+          className={`album-detail-cover w-40 h-40 sm:w-56 sm:h-56 overflow-hidden bg-surface-900 shrink-0 ring-1 ring-white/[0.12] shadow-glass-lg relative z-10 group ${
             resolvedAlbum.cover_path ? 'cursor-pointer' : ''
           }`}
           title={resolvedAlbum.cover_path ? 'Click to view full cover' : ''}
         >
           {resolvedAlbum.cover_path ? (
             <>
-              <img
-                src={api.coverUrl(resolvedAlbum.cover_path)}
+              <AnimatedCover
+                albumId={album.id}
+                coverSrc={api.coverUrl(resolvedAlbum.cover_path)}
                 alt={resolvedAlbum.title}
-                className="w-full h-full object-cover transition-transform duration-300 group-hover:scale-105"
-                draggable="false"
+                className="w-full h-full"
+                imgClassName="w-full h-full object-cover transition-transform duration-300 group-hover:scale-105"
+                videoClassName="w-full h-full object-cover transition-transform duration-300 group-hover:scale-105"
               />
-              <div className="absolute inset-0 bg-black/40 opacity-0 group-hover:opacity-100 flex items-center justify-center transition-opacity">
+              <div className="absolute inset-0 bg-black/40 opacity-0 group-hover:opacity-100 flex items-center justify-center transition-opacity z-10">
                 <Maximize2 className="w-6 h-6 text-white drop-shadow-md" />
               </div>
             </>
@@ -362,6 +365,7 @@ export function AlbumDetailView({
       {/* Fullscreen Cover Lightbox */}
       {showCoverModal && resolvedAlbum.cover_path && (
         <CoverModal
+          albumId={album.id}
           coverPath={resolvedAlbum.cover_path}
           title={resolvedAlbum.title}
           artist={resolvedAlbum.artist}

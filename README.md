@@ -74,7 +74,7 @@ Desktop screenshots are captured at 1920 × 1080; mobile at 390 × 844. Select a
 
 [MP4](pictures/home_demo.mp4) · [WebM](pictures/home_demo.webm)
 
-**Synchronized lyrics** — Playboi Carti — “Not Real”, with smooth line highlighting, scrolling, and dynamic artwork colors.
+**Synchronized lyrics, animated artwork & flowing ambience** — bleood — “bite yoh neck”, with Apple Music motion artwork, liquid artwork ambience, and smooth line-by-line scrolling.
 
 ![Synchronized lyrics demo](pictures/lyrics_demo.gif)
 
