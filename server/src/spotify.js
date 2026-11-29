@@ -4,20 +4,79 @@ import path from 'path';
 import { fileURLToPath } from 'url';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
-const CACHE_DIR = path.resolve(process.env.COVERS_DIR || path.join(__dirname, '../covers'));
+function getCoversDir() {
+  return path.resolve(process.env.COVERS_DIR || path.join(__dirname, '../covers'));
+}
 const TOKEN_URL = 'https://accounts.spotify.com/api/token';
 const SEARCH_URL = 'https://api.spotify.com/v1/search';
 
 export const REQUEST_TIMEOUT_MS = 5000;
 export const CACHE_TTL_MS = 24 * 60 * 60 * 1000; // 24 hours for successful artist info
 export const NEGATIVE_CACHE_TTL_MS = 10 * 60 * 1000; // 10 minutes for confirmed "not found"
+export const IMAGE_MISS_TTL_MS = 30 * 60 * 1000; // 30 minutes for artist image miss cache
 export const MAX_CACHE_SIZE = 500;
 export const MAX_IMAGE_SIZE = 10 * 1024 * 1024; // 10 MB maximum image size
+const MAX_CONCURRENT_IMAGE_FETCHES = 4;
 
 let accessToken = null;
 let tokenExpiresAt = 0;
 let tokenPromise = null;
 const imageInFlight = new Map();
+let activeImageFetches = 0;
+const imageFetchWaiters = [];
+
+async function withImageFetchSlot(fn) {
+  if (activeImageFetches >= MAX_CONCURRENT_IMAGE_FETCHES) {
+    await new Promise((resolve) => imageFetchWaiters.push(resolve));
+  }
+  activeImageFetches++;
+  try {
+    return await fn();
+  } finally {
+    activeImageFetches--;
+    const next = imageFetchWaiters.shift();
+    if (next) next();
+  }
+}
+
+export function normalizeArtistName(name) {
+  return String(name || '')
+    .normalize('NFKD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/ё/gi, 'е')
+    .toLowerCase()
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+export function isValidDeezerArtistImage(url) {
+  if (!url || typeof url !== 'string') return false;
+  const trimmed = url.trim();
+  if (!trimmed) return false;
+  // Deezer serves blank silhouettes when an artist has no uploaded photo.
+  if (/\/images\/artist\/\/+/i.test(trimmed)) return false;
+  if (/\/d41d8cd98f00b204e9800998ecf8427e\//i.test(trimmed)) return false;
+  return true;
+}
+
+export function pickBestArtistMatch(candidates, queryName, { getName, getPopularity, hasImage }) {
+  if (!Array.isArray(candidates) || !candidates.length) return null;
+  const rawLower = String(queryName || '').toLowerCase().trim();
+  const normalizedQuery = normalizeArtistName(queryName);
+  if (!rawLower) return null;
+
+  const withImages = candidates.filter((c) => c && hasImage(c));
+  if (!withImages.length) return null;
+
+  const exactMatches = withImages.filter((c) => String(getName(c) || '').toLowerCase().trim() === rawLower);
+  const pool = exactMatches.length
+    ? exactMatches
+    : withImages.filter((c) => normalizeArtistName(getName(c)) === normalizedQuery);
+
+  if (!pool.length) return null;
+
+  return [...pool].sort((a, b) => (Number(getPopularity(b)) || 0) - (Number(getPopularity(a)) || 0))[0];
+}
 
 export class BoundedTtlCache {
   constructor({ maxSize = MAX_CACHE_SIZE, defaultTtlMs = CACHE_TTL_MS } = {}) {
@@ -77,6 +136,7 @@ export class BoundedTtlCache {
 }
 
 export const artistCache = new BoundedTtlCache({ maxSize: MAX_CACHE_SIZE, defaultTtlMs: CACHE_TTL_MS });
+export const artistImageMissCache = new BoundedTtlCache({ maxSize: MAX_CACHE_SIZE * 2, defaultTtlMs: IMAGE_MISS_TTL_MS });
 export const inFlight = new Map();
 
 export async function fetchWithTimeout(url, options = {}, timeoutMs = REQUEST_TIMEOUT_MS) {
@@ -179,13 +239,12 @@ async function searchSpotifyArtist(name) {
     const artists = data.artists?.items || [];
     if (!artists.length) return { status: 'not_found' };
 
-    const normalized = name.toLowerCase().trim();
-    const exact = artists.find(
-      (a) => a.name.toLowerCase().trim() === normalized
-    );
-
-    const match = exact || artists[0];
-    if (!match || !match.images?.length) return { status: 'not_found' };
+    const match = pickBestArtistMatch(artists, name, {
+      getName: (a) => a.name,
+      getPopularity: (a) => a.followers?.total || 0,
+      hasImage: (a) => Boolean(a.images?.length && a.images[0]?.url),
+    });
+    if (!match) return { status: 'not_found' };
 
     return {
       status: 'found',
@@ -230,13 +289,16 @@ async function searchDeezerArtist(name) {
       const list = data?.data || [];
       if (!list.length) continue;
 
-      const normalized = q.toLowerCase().trim();
-      const exact = list.find((a) => a.name?.toLowerCase().trim() === normalized);
-      const match = exact || list[0];
+      const match = pickBestArtistMatch(list, q, {
+        getName: (a) => a.name,
+        getPopularity: (a) => a.nb_fan || 0,
+        hasImage: (a) => isValidDeezerArtistImage(a.picture_xl || a.picture_big || a.picture_medium || a.picture),
+      });
 
       if (match) {
-        const image = match.picture_xl || match.picture_big || match.picture_medium || match.picture;
+        const image = [match.picture_xl, match.picture_big, match.picture_medium, match.picture].find(isValidDeezerArtistImage);
         if (!image) continue;
+        const thumbnail = [match.picture_medium, match.picture_small, image].find(isValidDeezerArtistImage) || image;
 
         return {
           status: 'found',
@@ -244,7 +306,7 @@ async function searchDeezerArtist(name) {
             id: String(match.id),
             name: match.name,
             image,
-            thumbnail: match.picture_medium || match.picture_small || image,
+            thumbnail,
             genres: [],
             source: 'deezer',
           },
@@ -322,20 +384,35 @@ export async function getArtistImage(name, artistDbId) {
   const safeId = Number.isInteger(Number(artistDbId)) && Number(artistDbId) > 0 ? Number(artistDbId) : null;
   if (!safeId) return null;
 
+  const coversDir = getCoversDir();
   const publicUrl = `/api/cover/artist_${safeId}.jpg`;
-  const cached = path.join(CACHE_DIR, `artist_${safeId}.jpg`);
+  const cached = path.join(coversDir, `artist_${safeId}.jpg`);
   try {
     await fs.promises.access(cached);
     return publicUrl;
   } catch {}
 
+  if (process.env.ARTIST_IMAGE_LOOKUP === 'false') return null;
+
+  const missKey = `${safeId}:${String(name || '').trim().toLowerCase()}`;
+  if (artistImageMissCache.get(missKey) === true) {
+    return null;
+  }
+
   if (imageInFlight.has(safeId)) {
     return imageInFlight.get(safeId);
   }
 
-  const promise = (async () => {
+  const promise = withImageFetchSlot(async () => {
     const info = await searchArtist(name);
-    if (!info?.image) return null;
+    if (!info?.image) {
+      // Cache confirmed not-found lookups (when artistCache holds null) to avoid repeated churn.
+      const cleanKey = String(name || '').trim().toLowerCase();
+      if (cleanKey && artistCache.get(cleanKey) === null) {
+        artistImageMissCache.set(missKey, true, IMAGE_MISS_TTL_MS);
+      }
+      return null;
+    }
 
     let tmpPath = null;
     try {
@@ -362,11 +439,12 @@ export async function getArtistImage(name, artistDbId) {
       if (totalBytes === 0) return null;
 
       const buf = Buffer.concat(chunks);
-      await fs.promises.mkdir(CACHE_DIR, { recursive: true });
-      tmpPath = path.join(CACHE_DIR, `.artist_${safeId}.${crypto.randomUUID()}.tmp`);
+      await fs.promises.mkdir(coversDir, { recursive: true });
+      tmpPath = path.join(coversDir, `.artist_${safeId}.${crypto.randomUUID()}.tmp`);
       await fs.promises.writeFile(tmpPath, buf);
       await fs.promises.rename(tmpPath, cached);
       tmpPath = null;
+      artistImageMissCache.delete(missKey);
       return publicUrl;
     } catch {
       return null;
@@ -374,7 +452,7 @@ export async function getArtistImage(name, artistDbId) {
       if (tmpPath) await fs.promises.unlink(tmpPath).catch(() => {});
       imageInFlight.delete(safeId);
     }
-  })();
+  });
 
   imageInFlight.set(safeId, promise);
   return promise;

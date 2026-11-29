@@ -6,7 +6,7 @@ import path from 'node:path';
 import crypto from 'node:crypto';
 import pg from 'pg';
 import NodeID3 from 'node-id3';
-import { File, Picture, PictureType, ByteVector } from 'node-taglib-sharp';
+import { File, Picture, PictureType, ByteVector, TagTypes } from 'node-taglib-sharp';
 import { parseFile } from 'music-metadata';
 import sharp from 'sharp';
 import { writeAudioTags } from '../src/tag-writer.js';
@@ -61,6 +61,7 @@ test('OpenSubsonic sync, artwork, edition identity and complete tag metadata', {
   const url = new URL(databaseUrl); url.searchParams.set('options', `-c search_path=${schema}`);
   process.env.DATABASE_URL = url.toString(); process.env.DOTENV_CONFIG_PATH = '/dev/null';
   process.env.JWT_SECRET = crypto.randomBytes(32).toString('hex'); process.env.TAG_EDITING_ENABLED = 'true';
+  process.env.ARTIST_IMAGE_LOOKUP = 'false';
   const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'tunecloud-compat-'));
   process.env.MUSIC_DIR = dir; process.env.COVERS_DIR = path.join(dir, 'covers'); await fs.mkdir(process.env.COVERS_DIR);
   const { default: pool, initDb, query } = await import('../src/db.js');
@@ -116,8 +117,11 @@ test('OpenSubsonic sync, artwork, edition identity and complete tag metadata', {
       assert.deepEqual(await fs.readFile(cover.coverUrl(richAlbum.cover_path)), front);
       const artist = (await sub('getArtist', { id: String(rich.artist_id) })).artist;
       assert.equal(artist.name, 'Simon & Garfunkel');
+      assert.equal(artist.coverArt, `ar-${rich.artist_id}`);
       const image = await app.inject(new URL(artist.artistImageUrl).pathname);
       assert.equal(image.statusCode, 200); assert.deepEqual(image.rawPayload, front);
+      const viaCoverArt = await request('getCoverArt', { id: artist.coverArt });
+      assert.equal(viaCoverArt.statusCode, 200); assert.deepEqual(viaCoverArt.rawPayload, front);
       const info = (await sub('getArtistInfo2', { id: String(rich.artist_id) })).artistInfo2;
       assert.ok(info.smallImageUrl.startsWith('http'));
       process.env.PUBLIC_URL = 'https://music.example.test';
@@ -141,7 +145,20 @@ test('OpenSubsonic sync, artwork, edition identity and complete tag metadata', {
       const indexed = (await sub('getArtists')).artists.index.flatMap(i => i.artist);
       const guest = indexed.find(a => a.id === song.artists[1].id);
       assert.ok(guest.albumCount > 0);
-      assert.equal((await app.inject(new URL(guest.artistImageUrl).pathname)).statusCode, 200);
+      assert.equal(guest.coverArt, `ar-${guest.id}`);
+      // Feature-only artists without a real portrait must return 404 instead of borrowing another artist's album cover.
+      assert.equal((await app.inject(new URL(guest.artistImageUrl).pathname)).statusCode, 404);
+      assert.equal((await request('getCoverArt', { id: guest.coverArt })).statusCode, 404);
+      // Once a real portrait is cached on disk, both artistImageUrl and getCoverArt(ar-<id>) serve it.
+      await fs.writeFile(path.join(process.env.COVERS_DIR, `artist_${guest.id}.jpg`), back);
+      const guestPortrait = await app.inject(new URL(guest.artistImageUrl).pathname);
+      assert.equal(guestPortrait.statusCode, 200); assert.deepEqual(guestPortrait.rawPayload, back);
+      const guestSubCover = await request('getCoverArt', { id: guest.coverArt });
+      assert.equal(guestSubCover.statusCode, 200); assert.deepEqual(guestSubCover.rawPayload, back);
+      await fs.unlink(path.join(process.env.COVERS_DIR, `artist_${guest.id}.jpg`));
+      // Top songs for feature-only artists include credited appearances.
+      const guestTop = (await sub('getTopSongs', { id: guest.id })).topSongs.song;
+      assert.ok(guestTop.some(s => s.id === String(rich.id)));
       assert.deepEqual(song.genres, [{ name: 'Rock' }, { name: 'Pop' }]);
       assert.ok((await sub('getSongsByGenre', { genre: 'Rock' })).songsByGenre.song.some(s => s.id === String(rich.id)));
       const genres = (await sub('getGenres')).genres.genre.map(g => g.value); assert.ok(genres.includes('Rock')); assert.ok(genres.includes('Pop')); assert.ok(!genres.includes('Rock, Pop'));
@@ -243,7 +260,58 @@ test('OpenSubsonic sync, artwork, edition identity and complete tag metadata', {
       assert.equal((await edit(rich.id, { title: 'Forbidden' })).statusCode, 403); process.env.TAG_EDITING_ENABLED = 'true';
       const radio = (await sub('getInternetRadioStations')).internetRadioStations; assert.deepEqual(radio.internetRadioStation, []); assert.equal(radio.station, undefined);
     });
+    await t.test('discTitles, cached Subsonic lyrics, and multi-genre/artist album discovery work end-to-end', async () => {
+      const makeFlac = async (name, { title, artist, album, disc, discCount, discSubtitle, genre }) => {
+        const file = path.join(dir, name + '.flac');
+        await fs.mkdir(path.dirname(file), { recursive: true });
+        await fs.copyFile(new URL('./fixtures/tags/sample.flac', import.meta.url), file);
+        const audio = File.createFromPath(file);
+        audio.tag.title = title;
+        audio.tag.performers = [artist];
+        audio.tag.albumArtists = [artist];
+        audio.tag.album = album;
+        audio.tag.disc = disc;
+        audio.tag.discCount = discCount;
+        audio.tag.genres = [genre];
+        audio.getTag(TagTypes.Xiph, true).setFieldAsStrings('DISCSUBTITLE', discSubtitle);
+        audio.save();
+        audio.dispose();
+        assert.equal(await scanSingleFile(file), true);
+        return (await query('SELECT * FROM tracks WHERE file_path=$1', [file])).rows[0];
+      };
+      const d1 = await makeFlac('MultiDisc/CD1/01', { title: 'Part One', artist: 'Che', album: 'REST IN BASS: ENCORE', disc: 1, discCount: 2, discSubtitle: 'REST IN BASS', genre: 'Rage' });
+      const d2 = await makeFlac('MultiDisc/CD2/01', { title: 'Part Two', artist: 'Che', album: 'REST IN BASS: ENCORE', disc: 2, discCount: 2, discSubtitle: 'ENCORE', genre: 'Hip-Hop' });
+      assert.equal(d1.album_id, d2.album_id);
+      const albJson = (await sub('getAlbum', { id: String(d1.album_id) })).album;
+      assert.deepEqual(albJson.discTitles, [
+        { disc: 1, title: 'REST IN BASS' },
+        { disc: 2, title: 'ENCORE' },
+      ]);
+      const albXml = await request('getAlbum', { id: String(d1.album_id), f: 'xml' });
+      assert.equal(albXml.statusCode, 200);
+      assert.ok(albXml.body.includes('<discTitles><discTitle disc="1" title="REST IN BASS"/><discTitle disc="2" title="ENCORE"/></discTitles>'));
+
+      // Cached synced lyrics in track_lyrics reach OpenSubsonic getLyricsBySongId.
+      await query(
+        `INSERT INTO track_lyrics (track_id, synced, type, lyrics, source, metadata_key)
+         VALUES ($1, true, 'synced', $2, 'lrclib', 'test-key')
+         ON CONFLICT (track_id) DO UPDATE SET synced = true, lyrics = EXCLUDED.lyrics`,
+        [d1.id, '[00:01.50] First line\n[00:05.00] Second line']
+      );
+      const cachedLyrics = (await sub('getLyricsBySongId', { id: String(d1.id) })).lyricsList.structuredLyrics;
+      assert.equal(cachedLyrics.length, 1);
+      assert.equal(cachedLyrics[0].synced, true);
+      assert.equal(cachedLyrics[0].line[0].start, 1500);
+      assert.equal(cachedLyrics[0].line[0].value, 'First line');
+
+      // Multi-genre album filter & artist-name search & created_at sort.
+      const rageAlbums = (await app.inject({ url: '/api/albums?genre=Hip-Hop&sort=created_at', headers })).json();
+      assert.ok(rageAlbums.albums.some((a) => a.id === d1.album_id));
+      const searchByArtist = (await app.inject({ url: '/api/search?q=Che', headers })).json();
+      assert.ok(searchByArtist.albums.some((a) => a.id === d1.album_id));
+    });
   } finally {
+    delete process.env.ARTIST_IMAGE_LOOKUP;
     if (app) await app.close(); await pool.end();
     await admin.query(`DROP SCHEMA ${schema} CASCADE`); await admin.end(); await fs.rm(dir, { recursive: true, force: true });
   }

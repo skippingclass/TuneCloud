@@ -24,6 +24,15 @@ export function SearchView({
   const abortRef = useRef(null);
   const { currentTrack, playTrack } = usePlayer();
 
+  const handlePlayAlbum = async (album) => {
+    try {
+      const res = await api.album(album.id);
+      const rawTracks = res?.tracks || (Array.isArray(res) ? res : []);
+      const tracks = rawTracks.filter((t) => t.available !== false);
+      if (tracks.length > 0) playTrack(tracks[0], tracks);
+    } catch {}
+  };
+
   useEffect(() => {
     setQuery(initialQuery || '');
   }, [initialQuery]);
@@ -155,6 +164,7 @@ export function SearchView({
                     album={album}
                     onClick={onAlbumClick}
                     onArtistClick={onArtistClick}
+                    onPlay={handlePlayAlbum}
                   />
                 ))}
               </div>

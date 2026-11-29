@@ -8,10 +8,13 @@ import { parseSubsonicFormData, mergeSubsonicParams } from '../src/routes/subson
 import {
   BoundedTtlCache,
   artistCache,
+  artistImageMissCache,
   inFlight,
   searchArtist,
   getArtistImage,
   fetchWithTimeout,
+  pickBestArtistMatch,
+  isValidDeezerArtistImage,
   REQUEST_TIMEOUT_MS,
   MAX_IMAGE_SIZE,
 } from '../src/spotify.js';
@@ -347,5 +350,61 @@ test('OpenSubsonic extensions list: does not declare transcodeOffset', async () 
   } finally {
     await app.close();
     await pool.end();
+  }
+});
+
+test('Spotify/Deezer strict artist matching rejects unrelated results, blank silhouettes, and prefers most popular homonym', async () => {
+  assert.equal(isValidDeezerArtistImage('https://e-cdns-images.dzcdn.net/images/artist//500x500-000000-80-0-0.jpg'), false);
+  assert.equal(isValidDeezerArtistImage('https://cdn.example.com/d41d8cd98f00b204e9800998ecf8427e/500x500.jpg'), false);
+  assert.equal(isValidDeezerArtistImage('https://e-cdns-images.dzcdn.net/images/artist/abc123/500x500.jpg'), true);
+
+  const unrelated = pickBestArtistMatch(
+    [{ name: 'Completely Different Artist', nb_fan: 500000, picture_xl: 'https://cdn.example.com/a.jpg' }],
+    'Obscure Guest',
+    { getName: (a) => a.name, getPopularity: (a) => a.nb_fan, hasImage: (a) => Boolean(a.picture_xl) }
+  );
+  assert.equal(unrelated, null, 'Must not fall back to unrelated artists[0]');
+
+  const popular = pickBestArtistMatch(
+    [
+      { name: 'Che', nb_fan: 12, picture_xl: 'https://cdn.example.com/tiny.jpg' },
+      { name: 'Che', nb_fan: 95000, picture_xl: 'https://cdn.example.com/real.jpg' },
+      { name: 'Che', nb_fan: 500000, picture_xl: 'https://e-cdns-images.dzcdn.net/images/artist//500x500.jpg' },
+    ],
+    'che',
+    { getName: (a) => a.name, getPopularity: (a) => a.nb_fan, hasImage: (a) => isValidDeezerArtistImage(a.picture_xl) }
+  );
+  assert.equal(popular?.picture_xl, 'https://cdn.example.com/real.jpg');
+
+  const folded = pickBestArtistMatch(
+    [{ name: 'Ёлка', nb_fan: 1000, picture_xl: 'https://cdn.example.com/elka.jpg' }],
+    'Елка',
+    { getName: (a) => a.name, getPopularity: (a) => a.nb_fan, hasImage: (a) => Boolean(a.picture_xl) }
+  );
+  assert.equal(folded?.name, 'Ёлка');
+
+  artistCache.clear();
+  artistImageMissCache.clear();
+  inFlight.clear();
+  const originalFetch = globalThis.fetch;
+  const oldId = process.env.SPOTIFY_CLIENT_ID;
+  const oldSecret = process.env.SPOTIFY_CLIENT_SECRET;
+  delete process.env.SPOTIFY_CLIENT_ID;
+  delete process.env.SPOTIFY_CLIENT_SECRET;
+  globalThis.fetch = async () => ({
+    ok: true,
+    json: async () => ({
+      data: [{ id: 1, name: 'Random Unrelated Pop Star', nb_fan: 999999, picture_xl: 'https://cdn.example.com/wrong.jpg' }],
+    }),
+  });
+  try {
+    const res = await searchArtist('DefinitelyNotOnDeezer999');
+    assert.equal(res, null);
+  } finally {
+    if (oldId !== undefined) process.env.SPOTIFY_CLIENT_ID = oldId;
+    if (oldSecret !== undefined) process.env.SPOTIFY_CLIENT_SECRET = oldSecret;
+    globalThis.fetch = originalFetch;
+    artistCache.clear();
+    artistImageMissCache.clear();
   }
 });

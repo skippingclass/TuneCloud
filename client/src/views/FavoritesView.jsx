@@ -7,6 +7,7 @@ import {
   Shuffle,
   Disc,
   Music2,
+  Users,
   Loader2,
   Search,
   ChevronLeft,
@@ -15,6 +16,7 @@ import {
 import { api } from '../api.js';
 import { TrackRow } from '../components/cards/TrackRow.jsx';
 import { AlbumCard } from '../components/cards/AlbumCard.jsx';
+import { ArtistCard } from '../components/cards/ArtistCard.jsx';
 import { usePlayer } from '../context/PlayerContext.jsx';
 import { useFavorites } from '../context/FavoritesContext.jsx';
 import { toast } from '../components/layout/Toast.jsx';
@@ -28,7 +30,7 @@ export function FavoritesView({
   onEditTags,
   onAddToPlaylist,
 }) {
-  const [tab, setTab] = useState('tracks'); // 'tracks' | 'albums'
+  const [tab, setTab] = useState('tracks'); // 'tracks' | 'albums' | 'artists'
   const [tracks, setTracks] = useState([]);
   const selection = useTrackSelection(tracks, onAddToPlaylist);
   const [totalTracks, setTotalTracks] = useState(0);
@@ -42,11 +44,17 @@ export function FavoritesView({
   const [albumFilter, setAlbumFilter] = useState('');
   const [debouncedAlbumQuery, setDebouncedAlbumQuery] = useState('');
 
+  const [artists, setArtists] = useState([]);
+  const [totalArtists, setTotalArtists] = useState(0);
+  const [artistPage, setArtistPage] = useState(1);
+  const [artistFilter, setArtistFilter] = useState('');
+  const [debouncedArtistQuery, setDebouncedArtistQuery] = useState('');
+
   const [loading, setLoading] = useState(true);
   const [actionLoading, setActionLoading] = useState(false);
 
   const { currentTrack, playTrack } = usePlayer();
-  const { starredTrackIds, starredAlbumIds } = useFavorites();
+  const { starredTrackIds, starredAlbumIds, starredArtistIds } = useFavorites();
 
   const reqIdRef = useRef(0);
   const abortRef = useRef(null);
@@ -70,6 +78,16 @@ export function FavoritesView({
     }, 150);
     return () => clearTimeout(timer);
   }, [albumFilter]);
+
+  // Debounce artist search
+  useEffect(() => {
+    const trimmed = artistFilter.trim();
+    const timer = setTimeout(() => {
+      setDebouncedArtistQuery(trimmed);
+      setArtistPage(1);
+    }, 150);
+    return () => clearTimeout(timer);
+  }, [artistFilter]);
 
   // Load Tracks when on tracks tab
   useEffect(() => {
@@ -155,6 +173,48 @@ export function FavoritesView({
     return () => controller.abort();
   }, [tab, albumPage, debouncedAlbumQuery, starredAlbumIds.size]);
 
+  // Load Artists when on artists tab
+  useEffect(() => {
+    if (tab !== 'artists') return;
+    const reqId = ++reqIdRef.current;
+    if (abortRef.current) {
+      abortRef.current.abort();
+    }
+    const controller = new AbortController();
+    abortRef.current = controller;
+    setLoading(true);
+
+    const offset = (artistPage - 1) * DEFAULT_FAVORITES_PAGE_SIZE;
+    const params = {
+      type: 'artists',
+      limit: DEFAULT_FAVORITES_PAGE_SIZE,
+      offset,
+    };
+    if (debouncedArtistQuery) params.q = debouncedArtistQuery;
+
+    api
+      .favorites(params, { signal: controller.signal })
+      .then((res) => {
+        if (reqId !== reqIdRef.current || controller.signal.aborted) return;
+        const list = Array.isArray(res) ? res : (res?.artists || []);
+        const total = typeof res?.total === 'number' ? res.total : (res?.total_artists ?? list.length);
+        setArtists(list);
+        setTotalArtists(total);
+      })
+      .catch((err) => {
+        if (err?.name === 'AbortError' || controller.signal.aborted) return;
+        setArtists([]);
+        setTotalArtists(0);
+      })
+      .finally(() => {
+        if (reqId === reqIdRef.current && !controller.signal.aborted) {
+          setLoading(false);
+        }
+      });
+
+    return () => controller.abort();
+  }, [tab, artistPage, debouncedArtistQuery, starredArtistIds.size]);
+
   // Load summary counts for header
   useEffect(() => {
     api
@@ -162,9 +222,10 @@ export function FavoritesView({
       .then((res) => {
         if (typeof res?.total_tracks === 'number') setTotalTracks(res.total_tracks);
         if (typeof res?.total_albums === 'number') setTotalAlbums(res.total_albums);
+        if (typeof res?.total_artists === 'number') setTotalArtists(res.total_artists);
       })
       .catch(() => {});
-  }, [starredTrackIds.size, starredAlbumIds.size]);
+  }, [starredTrackIds.size, starredAlbumIds.size, starredArtistIds.size]);
 
   const fetchAllMatchingFavoriteTracks = async () => {
     const params = {
@@ -212,8 +273,18 @@ export function FavoritesView({
     }
   };
 
+  const handlePlayAlbum = async (album) => {
+    try {
+      const res = await api.album(album.id);
+      const rawTracks = res?.tracks || (Array.isArray(res) ? res : []);
+      const available = rawTracks.filter((t) => t.available !== false);
+      if (available.length > 0) playTrack(available[0], available);
+    } catch {}
+  };
+
   const trackTotalPages = Math.ceil(totalTracks / DEFAULT_FAVORITES_PAGE_SIZE) || 1;
   const albumTotalPages = Math.ceil(totalAlbums / DEFAULT_FAVORITES_PAGE_SIZE) || 1;
+  const artistTotalPages = Math.ceil(totalArtists / DEFAULT_FAVORITES_PAGE_SIZE) || 1;
 
   return (
     <div className="space-y-6 sm:space-y-8 animate-fade-in">
@@ -228,7 +299,7 @@ export function FavoritesView({
               My Favorites
             </h1>
             <p className="text-xs text-surface-400 mt-1">
-              {totalTracks} liked tracks · {totalAlbums} liked albums
+              {totalTracks} liked tracks · {totalAlbums} liked albums · {totalArtists} liked artists
             </p>
           </div>
         </div>
@@ -285,6 +356,18 @@ export function FavoritesView({
             <Disc className="w-3.5 h-3.5" />
             <span>Liked Albums ({totalAlbums})</span>
           </button>
+
+          <button
+            onClick={() => setTab('artists')}
+            className={`flex items-center gap-2 px-4 py-2 rounded-xl text-xs font-semibold transition-all ${
+              tab === 'artists'
+                ? 'bg-accent/15 text-accent border border-accent/25 shadow-glow'
+                : 'text-surface-400 hover:text-white'
+            }`}
+          >
+            <Users className="w-3.5 h-3.5" />
+            <span>Liked Artists ({totalArtists})</span>
+          </button>
         </div>
 
         {/* Tab Search Filter */}
@@ -298,12 +381,20 @@ export function FavoritesView({
               onChange={(e) => setTrackFilter(e.target.value)}
               className="glass-input w-full pl-8 pr-3 py-1.5 text-xs rounded-xl"
             />
-          ) : (
+          ) : tab === 'albums' ? (
             <input
               type="text"
               placeholder="Search liked albums..."
               value={albumFilter}
               onChange={(e) => setAlbumFilter(e.target.value)}
+              className="glass-input w-full pl-8 pr-3 py-1.5 text-xs rounded-xl"
+            />
+          ) : (
+            <input
+              type="text"
+              placeholder="Search liked artists..."
+              value={artistFilter}
+              onChange={(e) => setArtistFilter(e.target.value)}
               className="glass-input w-full pl-8 pr-3 py-1.5 text-xs rounded-xl"
             />
           )}
@@ -398,53 +489,111 @@ export function FavoritesView({
             )}
           </div>
         )
-      ) : albums.length === 0 ? (
+      ) : tab === 'albums' ? (
+        albums.length === 0 ? (
+          <div className="h-64 flex flex-col items-center justify-center gap-2 text-surface-500">
+            <Disc className="w-10 h-10 stroke-1 opacity-40" />
+            <p className="text-sm font-semibold">
+              {debouncedAlbumQuery ? 'No albums match your search' : 'No favorite albums yet'}
+            </p>
+            <p className="text-xs text-surface-600">
+              {debouncedAlbumQuery
+                ? 'Try searching with another keyword'
+                : 'Like an album to find it here quickly'}
+            </p>
+          </div>
+        ) : (
+          <div className="space-y-4">
+            <div className="album-grid">
+              {albums.map((album) => (
+                <AlbumCard
+                  key={album.id}
+                  album={album}
+                  onClick={onAlbumClick}
+                  onArtistClick={onGoToArtist}
+                  onPlay={handlePlayAlbum}
+                />
+              ))}
+            </div>
+
+            {/* Album Pagination Controls */}
+            {albumTotalPages > 1 && (
+              <div className="flex items-center justify-between px-2 py-3 text-xs text-surface-400">
+                <span>
+                  Showing {(albumPage - 1) * DEFAULT_FAVORITES_PAGE_SIZE + 1}–
+                  {Math.min(albumPage * DEFAULT_FAVORITES_PAGE_SIZE, totalAlbums)} of {totalAlbums}
+                </span>
+                <div className="flex items-center gap-2">
+                  <button
+                    onClick={() => setAlbumPage((p) => Math.max(1, p - 1))}
+                    disabled={albumPage <= 1}
+                    className="p-1.5 rounded-lg border border-white/[0.08] hover:bg-white/[0.06] disabled:opacity-30 disabled:pointer-events-none text-white transition-colors"
+                    title="Previous Page"
+                  >
+                    <ChevronLeft className="w-4 h-4" />
+                  </button>
+                  <span className="font-mono px-2 font-medium text-surface-200">
+                    Page {albumPage} of {albumTotalPages}
+                  </span>
+                  <button
+                    onClick={() => setAlbumPage((p) => Math.min(albumTotalPages, p + 1))}
+                    disabled={albumPage >= albumTotalPages}
+                    className="p-1.5 rounded-lg border border-white/[0.08] hover:bg-white/[0.06] disabled:opacity-30 disabled:pointer-events-none text-white transition-colors"
+                    title="Next Page"
+                  >
+                    <ChevronRight className="w-4 h-4" />
+                  </button>
+                </div>
+              </div>
+            )}
+          </div>
+        )
+      ) : artists.length === 0 ? (
         <div className="h-64 flex flex-col items-center justify-center gap-2 text-surface-500">
-          <Disc className="w-10 h-10 stroke-1 opacity-40" />
+          <Users className="w-10 h-10 stroke-1 opacity-40" />
           <p className="text-sm font-semibold">
-            {debouncedAlbumQuery ? 'No albums match your search' : 'No favorite albums yet'}
+            {debouncedArtistQuery ? 'No artists match your search' : 'No favorite artists yet'}
           </p>
           <p className="text-xs text-surface-600">
-            {debouncedAlbumQuery
+            {debouncedArtistQuery
               ? 'Try searching with another keyword'
-              : 'Like an album to find it here quickly'}
+              : 'Like an artist to find them here quickly'}
           </p>
         </div>
       ) : (
         <div className="space-y-4">
-          <div className="album-grid">
-            {albums.map((album) => (
-              <AlbumCard
-                key={album.id}
-                album={album}
-                onClick={onAlbumClick}
-                onArtistClick={onGoToArtist}
+          <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 xl:grid-cols-6 gap-4">
+            {artists.map((artist) => (
+              <ArtistCard
+                key={artist.id}
+                artist={artist}
+                image={api.coverUrl(`/cover/artist/${artist.id}?fallback=none`)}
+                onClick={onGoToArtist}
               />
             ))}
           </div>
 
-          {/* Album Pagination Controls */}
-          {albumTotalPages > 1 && (
+          {artistTotalPages > 1 && (
             <div className="flex items-center justify-between px-2 py-3 text-xs text-surface-400">
               <span>
-                Showing {(albumPage - 1) * DEFAULT_FAVORITES_PAGE_SIZE + 1}–
-                {Math.min(albumPage * DEFAULT_FAVORITES_PAGE_SIZE, totalAlbums)} of {totalAlbums}
+                Showing {(artistPage - 1) * DEFAULT_FAVORITES_PAGE_SIZE + 1}–
+                {Math.min(artistPage * DEFAULT_FAVORITES_PAGE_SIZE, totalArtists)} of {totalArtists}
               </span>
               <div className="flex items-center gap-2">
                 <button
-                  onClick={() => setAlbumPage((p) => Math.max(1, p - 1))}
-                  disabled={albumPage <= 1}
+                  onClick={() => setArtistPage((p) => Math.max(1, p - 1))}
+                  disabled={artistPage <= 1}
                   className="p-1.5 rounded-lg border border-white/[0.08] hover:bg-white/[0.06] disabled:opacity-30 disabled:pointer-events-none text-white transition-colors"
                   title="Previous Page"
                 >
                   <ChevronLeft className="w-4 h-4" />
                 </button>
                 <span className="font-mono px-2 font-medium text-surface-200">
-                  Page {albumPage} of {albumTotalPages}
+                  Page {artistPage} of {artistTotalPages}
                 </span>
                 <button
-                  onClick={() => setAlbumPage((p) => Math.min(albumTotalPages, p + 1))}
-                  disabled={albumPage >= albumTotalPages}
+                  onClick={() => setArtistPage((p) => Math.min(artistTotalPages, p + 1))}
+                  disabled={artistPage >= artistTotalPages}
                   className="p-1.5 rounded-lg border border-white/[0.08] hover:bg-white/[0.06] disabled:opacity-30 disabled:pointer-events-none text-white transition-colors"
                   title="Next Page"
                 >

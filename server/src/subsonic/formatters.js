@@ -29,16 +29,16 @@ function bitRateKbps(bitrate) {
 }
 
 /**
- * Row: { id, name, album_count, sample_album_id, starred_at, user_rating }
+ * Row: { id, name, album_count, starred_at, user_rating }
  */
 export function formatArtist(row) {
   return compact({
     id: String(row.id),
     name: row.name,
     albumCount: Number(row.album_count || 0),
-    coverArt: row.sample_album_id ? `al-${row.sample_album_id}` : undefined,
+    coverArt: `ar-${row.id}`,
     musicBrainzId: row.musicbrainz_id || undefined,
-    artistImageUrl: row.sample_album_id ? `/api/cover/artist/${row.id}` : undefined,
+    artistImageUrl: `/api/cover/artist/${row.id}`,
     starred: iso(row.starred_at),
     userRating: row.user_rating != null ? Number(row.user_rating) : undefined,
   });

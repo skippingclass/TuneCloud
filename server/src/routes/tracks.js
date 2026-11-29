@@ -228,7 +228,10 @@ export default async function trackRoutes(fastify) {
 
     if (typeof genre === 'string' && genre.trim() && genre !== 'all') {
       params.push(`%${escapeLike(genre.trim())}%`);
-      conditions.push(`al.genre ILIKE $${params.length}`);
+      const n = params.length;
+      conditions.push(
+        `(al.genre ILIKE $${n} OR EXISTS (SELECT 1 FROM tracks gt WHERE gt.album_id = al.id AND gt.missing_since IS NULL AND (gt.genre ILIKE $${n} OR EXISTS (SELECT 1 FROM jsonb_array_elements_text(COALESCE(gt.metadata->'genres','[]'::jsonb)) gg WHERE gg ILIKE $${n}))))`
+      );
     }
 
     if (year && year !== 'all') {
@@ -255,6 +258,8 @@ export default async function trackRoutes(fastify) {
       sortClause = `ts.duration ${sortDir} NULLS LAST, al.id ASC`;
     } else if (sort === 'play_count') {
       sortClause = `ups.play_count ${sortDir} NULLS LAST, ts.global_play_count ${sortDir} NULLS LAST, al.id ASC`;
+    } else if (sort === 'created_at') {
+      sortClause = 'al.created_at DESC NULLS LAST, al.id DESC';
     } else if (sort === 'recent') {
       sortClause = 'ups.last_played_at DESC NULLS LAST, ts.global_last_played_at DESC NULLS LAST, al.id DESC';
     }
@@ -593,7 +598,7 @@ export default async function trackRoutes(fastify) {
       `SELECT ${ALBUM_PUBLIC_COLUMNS}, a.name as artist, al.artist_id
        FROM albums al
        LEFT JOIN artists a ON al.artist_id = a.id
-       WHERE al.title ILIKE $1
+       WHERE (al.title ILIKE $1 OR a.name ILIKE $1)
          AND EXISTS (SELECT 1 FROM tracks t WHERE t.album_id = al.id AND t.missing_since IS NULL)
        LIMIT $2`,
       [searchTerm, safeLimit]

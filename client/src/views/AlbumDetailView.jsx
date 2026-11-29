@@ -1,8 +1,9 @@
 import { useTrackSelection } from '../hooks/useTrackSelection.jsx';
 import { shuffled as shuffleTracks } from '../utils/playback.js';
-import { useState, useEffect, useRef } from 'react';
+import { groupTracksByDisc } from '../utils/discs.js';
+import { Fragment, useState, useEffect, useRef, useMemo } from 'react';
 import { Play, Pause, Shuffle, Heart, ArrowLeft, Disc, Clock, Loader2, Maximize2 } from 'lucide-react';
-import { api } from '../api.js';
+import { api, onTrackUpdated } from '../api.js';
 import { TrackRow } from '../components/cards/TrackRow.jsx';
 import { CoverModal } from '../components/modals/CoverModal.jsx';
 import { MoreByArtist } from '../components/MoreByArtist.jsx';
@@ -62,6 +63,7 @@ export function AlbumDetailView({
       tracks.some((t) => t.id === currentTrack.id));
   const isThisAlbumPlaying = isThisAlbum && isPlaying;
 
+  const [refreshTick, setRefreshTick] = useState(0);
   const abortRef = useRef(null);
   const mountedRef = useRef(true);
 
@@ -69,6 +71,8 @@ export function AlbumDetailView({
     mountedRef.current = false;
     abortRef.current?.abort();
   }, []);
+
+  useEffect(() => onTrackUpdated(() => setRefreshTick((v) => v + 1)), []);
 
   useEffect(() => {
     abortRef.current?.abort();
@@ -95,9 +99,15 @@ export function AlbumDetailView({
     return () => {
       controller.abort();
     };
-  }, [album.id]);
+  }, [album.id, refreshTick]);
 
   const totalDuration = tracks.reduce((sum, t) => sum + (t.duration || 0), 0);
+  const { discs, isMultiDisc } = useMemo(() => groupTracksByDisc(tracks), [tracks]);
+
+  const handlePlayDisc = (discTracks) => {
+    const availableTracks = discTracks.filter((t) => t.available !== false);
+    if (availableTracks.length > 0) playTrack(availableTracks[0], availableTracks);
+  };
 
   const handlePlayAll = () => {
     if (isThisAlbum) {
@@ -189,6 +199,12 @@ export function AlbumDetailView({
                 {resolvedAlbum.genre}
               </span>
             )}
+            {isMultiDisc && (
+              <>
+                <span>{discs.length} discs</span>
+                <span>·</span>
+              </>
+            )}
             <span>{tracks.length} tracks</span>
             <span>·</span>
             <span>{formatDuration(totalDuration)}</span>
@@ -259,24 +275,79 @@ export function AlbumDetailView({
                 </tr>
               </thead>
               <tbody className="divide-y divide-white/[0.03]">
-                {tracks.map((track, idx) => (
-                  <TrackRow
+                {isMultiDisc
+                  ? discs.map((disc) => (
+                      <Fragment key={`disc-${disc.discNumber}`}>
+                        <tr className="disc-header-row bg-white/[0.025] border-y border-white/[0.06]">
+                          <td colSpan={7} className="px-3 sm:px-4 py-2.5">
+                            <div className="flex items-center justify-between gap-3">
+                              <div className="flex items-center gap-2 min-w-0">
+                                <Disc className="w-4 h-4 text-accent shrink-0" />
+                                <span className="text-xs sm:text-sm font-bold text-white tracking-tight">
+                                  Disc {disc.discNumber}
+                                </span>
+                                {disc.subtitle && (
+                                  <span className="text-xs sm:text-sm font-medium text-surface-400 truncate">
+                                    — {disc.subtitle}
+                                  </span>
+                                )}
+                              </div>
+                              <div className="flex items-center gap-3 shrink-0 text-[11px] text-surface-400">
+                                <span className="hidden sm:inline">
+                                  {disc.trackCount} {disc.trackCount === 1 ? 'track' : 'tracks'} · {formatDuration(disc.duration)}
+                                </span>
+                                <button
+                                  type="button"
+                                  onClick={() => handlePlayDisc(disc.tracks)}
+                                  className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-white/[0.05] hover:bg-accent/20 text-surface-300 hover:text-accent text-[11px] font-semibold transition-colors"
+                                  aria-label={`Play Disc ${disc.discNumber}`}
+                                  title={`Play Disc ${disc.discNumber}`}
+                                >
+                                  <Play className="w-3 h-3 fill-current" />
+                                  <span>Play</span>
+                                </button>
+                              </div>
+                            </div>
+                          </td>
+                        </tr>
+                        {disc.tracks.map((track, discIdx) => (
+                          <TrackRow
+                            {...selection.rowProps(track)}
+                            key={track.id}
+                            track={track}
+                            index={discIdx}
+                            showAlbum={false}
+                            showArtist={true}
+                            albumArtist={resolvedAlbum.artist}
+                            onPlay={(t) => playTrack(t, tracks)}
+                            isPlaying={currentTrack?.id === track.id}
+                            user={user}
+                            onEditTags={onEditTags}
+                            onGoToAlbum={onGoToAlbum}
+                            onGoToArtist={onGoToArtist}
+                            onAddToPlaylist={onAddToPlaylist}
+                          />
+                        ))}
+                      </Fragment>
+                    ))
+                  : tracks.map((track, idx) => (
+                      <TrackRow
                         {...selection.rowProps(track)}
-                    key={track.id}
-                    track={track}
-                    index={idx}
-                    showAlbum={false}
-                    showArtist={true}
-                    albumArtist={resolvedAlbum.artist}
-                    onPlay={(t) => playTrack(t, tracks)}
-                    isPlaying={currentTrack?.id === track.id}
-                    user={user}
-                    onEditTags={onEditTags}
-                    onGoToAlbum={onGoToAlbum}
-                    onGoToArtist={onGoToArtist}
-                    onAddToPlaylist={onAddToPlaylist}
-                  />
-                ))}
+                        key={track.id}
+                        track={track}
+                        index={idx}
+                        showAlbum={false}
+                        showArtist={true}
+                        albumArtist={resolvedAlbum.artist}
+                        onPlay={(t) => playTrack(t, tracks)}
+                        isPlaying={currentTrack?.id === track.id}
+                        user={user}
+                        onEditTags={onEditTags}
+                        onGoToAlbum={onGoToAlbum}
+                        onGoToArtist={onGoToArtist}
+                        onAddToPlaylist={onAddToPlaylist}
+                      />
+                    ))}
               </tbody>
             </table>
           </div>

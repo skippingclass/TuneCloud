@@ -29,7 +29,7 @@ export function AlbumsView({ onAlbumClick, onArtistClick }) {
   const [debouncedSearch, setDebouncedSearch] = useState(search.trim());
   const [selectedGenre, setSelectedGenre] = useLibraryState('AlbumsView.jsx:selectedGenre', 'all');
   const [selectedYear, setSelectedYear] = useLibraryState('AlbumsView.jsx:selectedYear', 'all');
-  const [sortBy, setSortBy] = useLibraryState('AlbumsView.jsx:sortBy', 'recent'); // 'recent' | 'title_asc' | 'title_desc' | 'year_desc' | 'year_asc' | 'duration'
+  const [sortBy, setSortBy] = useLibraryState('AlbumsView.jsx:sortBy', 'created_at'); // 'created_at' | 'recent' | 'title_asc' | 'title_desc' | 'year_desc' | 'year_asc' | 'duration' | 'play_count'
   const [genresList, setGenresList] = useState([]);
 
   const [density, setDensity] = useState(() => {
@@ -130,7 +130,7 @@ export function AlbumsView({ onAlbumClick, onArtistClick }) {
     setDebouncedSearch('');
     setSelectedGenre('all');
     setSelectedYear('all');
-    setSortBy('recent');
+    setSortBy('created_at');
     setPage(1);
   };
 
@@ -138,7 +138,7 @@ export function AlbumsView({ onAlbumClick, onArtistClick }) {
     search.trim() !== '' ||
     selectedGenre !== 'all' ||
     selectedYear !== 'all' ||
-    sortBy !== 'recent';
+    sortBy !== 'created_at';
 
   const totalPages = Math.ceil(total / DEFAULT_ALBUMS_PAGE_SIZE) || 1;
 
@@ -196,7 +196,7 @@ export function AlbumsView({ onAlbumClick, onArtistClick }) {
             {/* Sort selector */}
             <div className="flex items-center gap-1.5 text-xs">
               <ArrowUpDown className="w-3.5 h-3.5 text-surface-500 hidden sm:inline" />
-              <Select label="Sort albums" value={sortBy} options={[{ value: 'recent', label: 'Recently Added' }, { value: 'title_asc', label: 'Title (A to Z)' }, { value: 'title_desc', label: 'Title (Z to A)' }, { value: 'year_desc', label: 'Year (Newest)' }, { value: 'year_asc', label: 'Year (Oldest)' }, { value: 'duration', label: 'Longest Duration' }, { value: 'play_count', label: 'Most Played' }]}
+              <Select label="Sort albums" value={sortBy} options={[{ value: 'created_at', label: 'Recently Added' }, { value: 'recent', label: 'Recently Played' }, { value: 'title_asc', label: 'Title (A to Z)' }, { value: 'title_desc', label: 'Title (Z to A)' }, { value: 'year_desc', label: 'Year (Newest)' }, { value: 'year_asc', label: 'Year (Oldest)' }, { value: 'duration', label: 'Longest Duration' }, { value: 'play_count', label: 'Most Played' }]}
                 onChange={value => { setSortBy(value); setPage(1); }} />
             </div>
 

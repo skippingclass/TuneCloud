@@ -25,11 +25,14 @@ import {
 } from '../subsonic/formatters.js';
 import { sendAudioFile } from '../streaming.js';
 import { resolveCoverFile, sendCoverFile } from '../cover.js';
+import { resolveArtistCover } from '../artist-cover.js';
 import { readEmbeddedLyrics } from '../lyrics.js';
 import { getScanState, startScanInBackground } from './scan.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
-const COVERS_DIR = path.resolve(process.env.COVERS_DIR || path.join(__dirname, '../../covers'));
+function getCoversDir() {
+  return path.resolve(process.env.COVERS_DIR || path.join(__dirname, '../../covers'));
+}
 
 const MUSIC_FOLDER_ID = 1;
 
@@ -178,25 +181,57 @@ function getSafeLyricsCandidate(filePath, ext) {
   }
 }
 
-async function loadTrackLyrics(filePath) {
-  if (!filePath) return null;
-  const safeLrc = getSafeLyricsCandidate(filePath, '.lrc');
-  if (safeLrc) {
+async function loadTrackLyrics(filePath, trackId = null) {
+  let plainLocal = null;
+  if (filePath) {
+    const safeLrc = getSafeLyricsCandidate(filePath, '.lrc');
+    if (safeLrc) {
+      try {
+        const content = await fs.promises.readFile(safeLrc, 'utf8');
+        const parsed = parseLrc(content);
+        if (parsed.synced) return parsed;
+        if (parsed.lines.length) plainLocal = parsed;
+      } catch {}
+    }
+    if (!plainLocal) {
+      const safeTxt = getSafeLyricsCandidate(filePath, '.txt');
+      if (safeTxt) {
+        try {
+          const content = await fs.promises.readFile(safeTxt, 'utf8');
+          const lines = content.split(/\r?\n/).map((l) => l.trim()).filter(Boolean).map((v) => ({ value: v }));
+          if (lines.length) plainLocal = { synced: false, lines };
+        } catch {}
+      }
+    }
+  }
+
+  let plainEmbedded = null;
+  if (filePath) {
+    const embedded = await readEmbeddedLyrics(filePath);
+    if (embedded?.lyrics) {
+      if (embedded.synced) return parseLrc(embedded.lyrics);
+      plainEmbedded = { synced: false, lines: embedded.lyrics.split(/\r?\n/).map((value) => ({ value })) };
+    }
+  }
+
+  let plainCached = null;
+  if (trackId) {
     try {
-      const content = await fs.promises.readFile(safeLrc, 'utf8');
-      return parseLrc(content);
+      const { rows } = await query('SELECT synced, lyrics FROM track_lyrics WHERE track_id = $1', [trackId]);
+      const cached = rows[0];
+      if (cached?.lyrics?.trim()) {
+        if (cached.synced) {
+          const parsed = parseLrc(cached.lyrics);
+          if (parsed.lines.length) return parsed;
+        } else {
+          const lines = cached.lyrics.split(/\r?\n/).map((value) => ({ value }));
+          if (lines.length) plainCached = { synced: false, lines };
+        }
+      }
     } catch {}
   }
-  const safeTxt = getSafeLyricsCandidate(filePath, '.txt');
-  if (safeTxt) {
-    try {
-      const content = await fs.promises.readFile(safeTxt, 'utf8');
-      const lines = content.split(/\r?\n/).map((l) => l.trim()).filter(Boolean).map((v) => ({ value: v }));
-      return { synced: false, lines };
-    } catch {}
-  }
-  const embedded = await readEmbeddedLyrics(filePath);
-  return embedded ? (embedded.synced ? parseLrc(embedded.lyrics) : { synced: false, lines: embedded.lyrics.split(/\r?\n/).map(value => ({ value })) }) : null;
+
+  return plainLocal || plainEmbedded || plainCached;
 }
 
 function missing(reply, req, name) {
@@ -246,7 +281,7 @@ async function coverFileFromPath(coverPath) {
   if (path.isAbsolute(coverPath) && fs.existsSync(coverPath)) {
     return resolveCoverFile(coverPath, { allowMusic: true });
   }
-  const file = path.join(COVERS_DIR, path.basename(coverPath.split('?')[0]));
+  const file = path.join(getCoversDir(), path.basename(coverPath.split('?')[0]));
   return resolveCoverFile(file);
 }
 
@@ -308,16 +343,7 @@ async function resolveCoverPath(rawId) {
     return rows[0]?.cover_path || null;
   }
   if ((m = id.match(/^ar-(\d+)$/))) {
-    const artistId = m[1];
-    const artistCover = `artist_${artistId}.jpg`;
-    if (fs.existsSync(path.join(COVERS_DIR, artistCover))) {
-      return artistCover;
-    }
-    const { rows } = await query(
-      `SELECT cover_path FROM albums al WHERE (artist_id=$1 OR EXISTS (SELECT 1 FROM track_credits c JOIN tracks t ON t.id=c.track_id WHERE c.artist_id=$1 AND t.album_id=al.id AND t.missing_since IS NULL)) AND cover_path IS NOT NULL ORDER BY id LIMIT 1`,
-      [artistId]
-    );
-    return rows[0]?.cover_path || null;
+    return resolveArtistCover(m[1]);
   }
   if (/^\d+$/.test(id)) {
     const al = await query('SELECT cover_path FROM albums WHERE id = $1', [id]);
@@ -560,7 +586,6 @@ export default async function subsonicRoutes(fastify) {
        ORDER BY al.year DESC NULLS LAST, al.title ASC`;
     const { rows } = await query(albumSql, [id]);
     const albums = rows.map(formatAlbum);
-    const withCover = rows.find((r) => r.cover_path);
 
     return sendOk(reply, req, {
       artist: {
@@ -570,7 +595,8 @@ export default async function subsonicRoutes(fastify) {
         musicBrainzId: artist.musicbrainz_id || undefined,
         starred: artist.starred_at ? new Date(artist.starred_at).toISOString() : undefined,
         userRating: artist.user_rating != null ? Number(artist.user_rating) : undefined,
-        ...(withCover ? { coverArt: `al-${withCover.id}`, artistImageUrl: `/api/cover/artist/${artist.id}` } : {}),
+        coverArt: `ar-${artist.id}`,
+        artistImageUrl: `/api/cover/artist/${artist.id}`,
         album: albums,
       },
     });
@@ -593,7 +619,25 @@ export default async function subsonicRoutes(fastify) {
       [id]
     );
 
-    return sendOk(reply, req, { album: { ...formatAlbum(album), song: rows.map(formatSong) } });
+    const discTitleMap = new Map();
+    for (const r of rows) {
+      const subtitle = typeof r.metadata?.discSubtitle === 'string' ? r.metadata.discSubtitle.trim() : '';
+      if (subtitle) {
+        const disc = Number(r.disc_number) > 0 ? Number(r.disc_number) : 1;
+        if (!discTitleMap.has(disc)) discTitleMap.set(disc, subtitle);
+      }
+    }
+    const discTitles = [...discTitleMap.entries()]
+      .sort((a, b) => a[0] - b[0])
+      .map(([disc, title]) => ({ disc, title }));
+
+    return sendOk(reply, req, {
+      album: {
+        ...formatAlbum(album),
+        ...(discTitles.length ? { discTitles } : {}),
+        song: rows.map(formatSong),
+      },
+    });
   });
 
   endpoint('getSong', async (req, reply, params) => {
@@ -1557,10 +1601,10 @@ export default async function subsonicRoutes(fastify) {
     const values = [count];
 
     if (Number.isFinite(artistId)) {
-      whereClause = 'WHERE t.artist_id = $2 AND t.missing_since IS NULL';
+      whereClause = `WHERE (t.artist_id = $2 OR EXISTS (SELECT 1 FROM track_credits c WHERE c.track_id = t.id AND c.artist_id = $2 AND c.role IN ('artist', 'albumartist'))) AND t.missing_since IS NULL`;
       values.push(artistId);
     } else {
-      whereClause = 'WHERE LOWER(a.name) = LOWER($2) AND t.missing_since IS NULL';
+      whereClause = `WHERE (LOWER(a.name) = LOWER($2) OR EXISTS (SELECT 1 FROM track_credits c JOIN artists ca ON ca.id = c.artist_id WHERE c.track_id = t.id AND c.role IN ('artist', 'albumartist') AND LOWER(ca.name) = LOWER($2))) AND t.missing_since IS NULL`;
       values.push(artistName);
     }
 
@@ -1719,7 +1763,7 @@ export default async function subsonicRoutes(fastify) {
     const track = rows[0];
     if (!track) return sendOk(reply, req, { lyrics: { artist, title, value: '' } });
 
-    const parsed = await loadTrackLyrics(track.file_path);
+    const parsed = await loadTrackLyrics(track.file_path, track.id);
     const value = parsed ? parsed.lines.map((l) => l.value).join('\n') : '';
 
     return sendOk(reply, req, {
@@ -1746,7 +1790,7 @@ export default async function subsonicRoutes(fastify) {
     const track = rows[0];
     if (!track) return notFound(reply, req, 'Track');
 
-    const parsed = await loadTrackLyrics(track.file_path);
+    const parsed = await loadTrackLyrics(track.file_path, track.id);
     if (!parsed || parsed.lines.length === 0) {
       return sendOk(reply, req, {
         lyricsList: {
@@ -1782,14 +1826,13 @@ export default async function subsonicRoutes(fastify) {
 
     const count = Math.min(Math.max(parseInt(params.count, 10) || 20, 1), 100);
 
-    const { rows: aRows } = await query(`SELECT a.*, (SELECT MIN(al.id) FROM albums al WHERE (al.artist_id = a.id OR EXISTS (SELECT 1 FROM track_credits c JOIN tracks member ON member.id=c.track_id WHERE c.artist_id=a.id AND member.album_id=al.id AND member.missing_since IS NULL)) AND al.cover_path IS NOT NULL AND EXISTS (SELECT 1 FROM tracks t WHERE t.album_id=al.id AND t.missing_since IS NULL)) AS sample_album_id FROM artists a WHERE a.id = $1`, [id]);
+    const { rows: aRows } = await query('SELECT a.* FROM artists a WHERE a.id = $1', [id]);
     const artist = aRows[0];
     if (!artist) return notFound(reply, req, 'Artist');
 
     const { rows: simRows } = await query(
-      `SELECT a2.id, a2.name,
+      `SELECT a2.id, a2.name, a2.musicbrainz_id,
               COUNT(DISTINCT al.id)::int AS album_count,
-              MIN(al.id) FILTER (WHERE al.cover_path IS NOT NULL) AS sample_album_id,
               sar.created_at AS starred_at,
               ur.rating AS user_rating
        FROM artists a2
@@ -1803,7 +1846,7 @@ export default async function subsonicRoutes(fastify) {
            WHERE t.missing_since IS NULL
              AND t.genre IN (SELECT DISTINCT genre FROM tracks WHERE artist_id = $2 AND genre IS NOT NULL AND missing_since IS NULL)
          )
-       GROUP BY a2.id, a2.name, sar.created_at, ur.rating
+       GROUP BY a2.id, a2.name, a2.musicbrainz_id, sar.created_at, ur.rating
        ORDER BY RANDOM()
        LIMIT $3`,
       [req.subsonicUser.id, id, count]
@@ -1816,9 +1859,9 @@ export default async function subsonicRoutes(fastify) {
         biography: '',
         musicBrainzId: artist.musicbrainz_id || '',
         lastFmUrl: '',
-        smallImageUrl: artist.sample_album_id ? `/api/cover/artist/${artist.id}` : undefined,
-        mediumImageUrl: artist.sample_album_id ? `/api/cover/artist/${artist.id}` : undefined,
-        largeImageUrl: artist.sample_album_id ? `/api/cover/artist/${artist.id}` : undefined,
+        smallImageUrl: `/api/cover/artist/${artist.id}`,
+        mediumImageUrl: `/api/cover/artist/${artist.id}`,
+        largeImageUrl: `/api/cover/artist/${artist.id}`,
         similarArtist: similar,
       },
     });

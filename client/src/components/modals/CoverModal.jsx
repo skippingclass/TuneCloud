@@ -1,17 +1,52 @@
+import { useState, useEffect } from 'react';
 import { useDialog } from '../../hooks/useDialog.js';
 import { createPortal } from 'react-dom';
 import { X, ExternalLink } from 'lucide-react';
 import { api } from '../../api.js';
 
+export function resolveCoverModalUrl(coverPath) {
+  if (!coverPath) return null;
+  if (/^(?:https?:|data:|blob:)/i.test(coverPath)) return coverPath;
+  return api.coverUrl(coverPath);
+}
+
+export function computeCoverModalBoxStyle(dimensions) {
+  const ratio =
+    dimensions && dimensions.width > 0 && dimensions.height > 0
+      ? Math.max(0.25, Math.min(4, dimensions.width / dimensions.height))
+      : 1;
+  const maxBoxW = 'min(88vw, 760px)';
+  const maxBoxH = 'min(76vh, 760px)';
+  const width = `min(${maxBoxW}, calc(${maxBoxH} * ${ratio}))`;
+  const height = `min(${maxBoxH}, calc(${maxBoxW} / ${ratio}))`;
+  return { width, height };
+}
+
 export function CoverModal({ coverPath, title, artist, year, onClose }) {
   const dialogRef = useDialog(true, onClose);
+  const url = resolveCoverModalUrl(coverPath);
+  const [dimensions, setDimensions] = useState(null);
 
-  if (!coverPath) return null;
+  useEffect(() => {
+    setDimensions(null);
+  }, [url]);
 
-  const url = api.coverUrl(coverPath);
+  if (!url) return null;
+
+  const boxStyle = computeCoverModalBoxStyle(dimensions);
+  const metaParts = [
+    artist,
+    year ? String(year) : null,
+    dimensions ? `${dimensions.width}×${dimensions.height}` : null,
+  ].filter(Boolean);
 
   return createPortal(
-    <div ref={dialogRef} role="dialog" aria-modal="true" aria-label="Album artwork" tabIndex={-1}
+    <div
+      ref={dialogRef}
+      role="dialog"
+      aria-modal="true"
+      aria-label="Album artwork"
+      tabIndex={-1}
       className="fixed inset-0 z-[110] flex items-center justify-center p-4 sm:p-8 bg-black/85 backdrop-blur-2xl animate-fade-in select-none"
       onClick={onClose}
     >
@@ -23,7 +58,8 @@ export function CoverModal({ coverPath, title, artist, year, onClose }) {
 
       {/* Main modal container */}
       <div
-        className="relative z-10 flex flex-col items-center max-w-4xl max-h-[92vh] w-full"
+        className="relative z-10 flex flex-col items-center max-w-[92vw] max-h-[92vh]"
+        style={{ width: boxStyle.width, minWidth: 'min(260px, 88vw)' }}
         onClick={(e) => e.stopPropagation()}
       >
         {/* Top controls bar */}
@@ -32,9 +68,9 @@ export function CoverModal({ coverPath, title, artist, year, onClose }) {
             <h3 className="text-base sm:text-lg font-bold truncate tracking-tight">
               {title || 'Album Artwork'}
             </h3>
-            {(artist || year) && (
+            {metaParts.length > 0 && (
               <p className="text-xs text-surface-400 truncate">
-                {artist} {year ? `· ${year}` : ''}
+                {metaParts.join(' · ')}
               </p>
             )}
           </div>
@@ -53,7 +89,7 @@ export function CoverModal({ coverPath, title, artist, year, onClose }) {
 
             <button
               onClick={onClose}
-            aria-label="Close dialog"
+              aria-label="Close dialog"
               className="p-2 text-surface-300 hover:text-rose-400 glass-panel rounded-xl hover:bg-white/[0.08] transition-colors"
               title="Close (Esc)"
             >
@@ -62,12 +98,21 @@ export function CoverModal({ coverPath, title, artist, year, onClose }) {
           </div>
         </div>
 
-        {/* Artwork Image */}
-        <div className="flex items-center justify-center rounded-2xl sm:rounded-3xl shadow-glass-lg ring-1 ring-white/[0.12] bg-surface-950/80 overflow-hidden max-h-[80vh] max-w-full">
+        {/* Artwork Image — normalized viewport-fit frame for any cover resolution */}
+        <div
+          className="cover-modal-frame flex items-center justify-center rounded-2xl sm:rounded-3xl shadow-glass-lg ring-1 ring-white/[0.12] bg-surface-950/80 overflow-hidden"
+          style={boxStyle}
+        >
           <img
             src={url}
             alt={title || 'Cover'}
-            className="max-h-[80vh] max-w-full object-contain rounded-2xl sm:rounded-3xl"
+            onLoad={(e) => {
+              const { naturalWidth, naturalHeight } = e.currentTarget;
+              if (naturalWidth > 0 && naturalHeight > 0) {
+                setDimensions({ width: naturalWidth, height: naturalHeight });
+              }
+            }}
+            className="w-full h-full object-contain block rounded-2xl sm:rounded-3xl"
             draggable="false"
           />
         </div>

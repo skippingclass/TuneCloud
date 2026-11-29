@@ -1,6 +1,7 @@
+import { Select } from '../components/common/Select.jsx';
 import { useLibraryState } from '../hooks/useLibraryState.js';
 import { useState, useEffect, useRef } from 'react';
-import { Search, Users, Loader2, ChevronLeft, ChevronRight } from 'lucide-react';
+import { Search, Users, Loader2, ChevronLeft, ChevronRight, ArrowUpDown } from 'lucide-react';
 import { api } from '../api.js';
 import { ArtistCard } from '../components/cards/ArtistCard.jsx';
 
@@ -27,6 +28,7 @@ export function ArtistsView({ onArtistClick }) {
   const [page, setPage] = useLibraryState('ArtistsView.jsx:page', 1);
   const [loading, setLoading] = useState(true);
   const [filter, setFilter] = useLibraryState('ArtistsView.jsx:filter', '');
+  const [sortBy, setSortBy] = useLibraryState('ArtistsView.jsx:sortBy', 'name_asc');
   const [debouncedQuery, setDebouncedQuery] = useState(filter.trim());
   const [artistImages, setArtistImages] = useState(() => loadArtistImageCache());
 
@@ -54,11 +56,16 @@ export function ArtistsView({ onArtistClick }) {
     setLoading(true);
 
     const offset = (page - 1) * DEFAULT_ARTISTS_PAGE_SIZE;
+    const [sortField, sortOrder] =
+      sortBy === 'name_desc' ? ['name', 'desc']
+        : sortBy === 'track_count' ? ['track_count', 'desc']
+        : sortBy === 'album_count' ? ['album_count', 'desc']
+        : ['name', 'asc'];
     const params = {
       limit: DEFAULT_ARTISTS_PAGE_SIZE,
       offset,
-      sort: 'name',
-      order: 'asc',
+      sort: sortField,
+      order: sortOrder,
     };
     if (debouncedQuery) params.q = debouncedQuery;
 
@@ -120,14 +127,14 @@ export function ArtistsView({ onArtistClick }) {
       });
 
     return () => controller.abort();
-  }, [page, debouncedQuery]);
+  }, [page, debouncedQuery, sortBy]);
 
   const totalPages = Math.ceil(total / DEFAULT_ARTISTS_PAGE_SIZE) || 1;
 
   return (
     <div className="space-y-6 animate-fade-in">
-      <div className="flex items-center justify-between gap-4">
-        <div className="relative flex-1 max-w-md">
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div className="relative flex-1 min-w-[200px] max-w-md">
           <Search className="w-4 h-4 text-surface-500 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
           <input
             type="text"
@@ -137,9 +144,25 @@ export function ArtistsView({ onArtistClick }) {
             className="glass-input w-full pl-9 pr-4 text-sm"
           />
         </div>
-        <span className="text-surface-500 font-mono text-xs">
-          ({total} artists)
-        </span>
+        <div className="flex items-center gap-3">
+          <div className="flex items-center gap-1.5 text-xs">
+            <ArrowUpDown className="w-3.5 h-3.5 text-surface-500 hidden sm:inline" />
+            <Select
+              label="Sort artists"
+              value={sortBy}
+              options={[
+                { value: 'name_asc', label: 'Name (A to Z)' },
+                { value: 'name_desc', label: 'Name (Z to A)' },
+                { value: 'track_count', label: 'Most Tracks' },
+                { value: 'album_count', label: 'Most Albums' },
+              ]}
+              onChange={(value) => { setSortBy(value); setPage(1); }}
+            />
+          </div>
+          <span className="text-surface-500 font-mono text-xs whitespace-nowrap">
+            ({total} artists)
+          </span>
+        </div>
       </div>
 
       {loading ? (

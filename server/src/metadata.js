@@ -7,10 +7,13 @@ const list = value => [...new Set((Array.isArray(value) ? value : value ? [value
 export function readMetadata(common, format = {}) {
   const artists = list((common.artists?.length > 1 ? common.artists : [common.artist || common.artists?.[0]]).flatMap(splitArtists));
   const albumArtists = list((common.albumartists?.length > 1 ? common.albumartists : [common.albumartist || common.albumartists?.[0]]).flatMap(splitArtists));
+  const rawDiscSubtitle = Array.isArray(common.discsubtitle) ? common.discsubtitle[0] : common.discsubtitle;
+  const discSubtitle = typeof rawDiscSubtitle === 'string' && rawDiscSubtitle.trim() ? rawDiscSubtitle.trim() : null;
   return {
     artists: artists.map(name => ({ name })), albumArtists: albumArtists.map(name => ({ name })),
     genres: list(common.genre), composers: list(common.composer),
     compilation: Boolean(common.compilation), discTotal: common.disk?.of || null,
+    ...(discSubtitle ? { discSubtitle } : {}),
     musicBrainzId: common.musicbrainz_recordingid || common.musicbrainz_trackid || null,
     albumMusicBrainzId: common.musicbrainz_albumid || null,
     artistMusicBrainzIds: list(common.musicbrainz_artistid),

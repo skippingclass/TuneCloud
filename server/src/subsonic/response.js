@@ -55,6 +55,12 @@ function renderElement(name, obj) {
         inner += isPrimitive(item) ? `<artist>${escapeXml(renderValue(item))}</artist>` : renderElement('artist', item);
       }
       children += `<${k}>${inner}</${k}>`;
+    } else if (k === 'discTitles' && Array.isArray(v)) {
+      let inner = '';
+      for (const item of v) {
+        inner += renderElement('discTitle', item);
+      }
+      children += `<discTitles>${inner}</discTitles>`;
     } else if (isPrimitive(v)) {
       attrs += ` ${k}="${escapeXml(renderValue(v))}"`;
     } else {

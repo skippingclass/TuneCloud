@@ -1,6 +1,7 @@
 import { useTrackSelection } from '../hooks/useTrackSelection.jsx';
 import { shuffled as shuffleTracks } from '../utils/playback.js';
-import { useState, useEffect, useMemo } from 'react';
+import { groupTracksByDisc } from '../utils/discs.js';
+import { Fragment, useState, useEffect, useMemo } from 'react';
 import {
   ArrowLeft,
   Users,
@@ -16,10 +17,12 @@ import {
   Music2,
   ChevronDown,
   ChevronUp,
+  Maximize2,
 } from 'lucide-react';
 import { api } from '../api.js';
 import { TrackRow } from '../components/cards/TrackRow.jsx';
 import { AlbumCard } from '../components/cards/AlbumCard.jsx';
+import { CoverModal } from '../components/modals/CoverModal.jsx';
 import { usePlayer } from '../context/PlayerContext.jsx';
 import { useFavorites } from '../context/FavoritesContext.jsx';
 import { toast } from '../components/layout/Toast.jsx';
@@ -51,6 +54,7 @@ export function ArtistDetailView({
   const [discographyTab, setDiscographyTab] = useState('all'); // 'all' | 'albums' | 'singles'
   const [viewMode, setViewMode] = useState('grid'); // 'grid' | 'list'
   const [showAllTopTracks, setShowAllTopTracks] = useState(false);
+  const [showPortraitModal, setShowPortraitModal] = useState(false);
 
   const { currentTrack, playTrack } = usePlayer();
   const { isArtistStarred, toggleFavoriteArtist } = useFavorites();
@@ -281,14 +285,25 @@ export function ArtistDetailView({
 
         <div className="relative z-10 flex flex-col md:flex-row items-center md:items-end gap-6 sm:gap-8 text-center md:text-left">
           {/* Large Artist Portrait */}
-          <div className="w-40 h-40 sm:w-48 sm:h-48 rounded-full overflow-hidden bg-surface-900 shrink-0 ring-4 ring-white/[0.12] shadow-2xl relative group">
+          <div
+            onClick={() => heroImage && setShowPortraitModal(true)}
+            className={`w-40 h-40 sm:w-48 sm:h-48 rounded-full overflow-hidden bg-surface-900 shrink-0 ring-4 ring-white/[0.12] shadow-2xl relative group ${
+              heroImage ? 'cursor-pointer' : ''
+            }`}
+            title={heroImage ? 'Click to view full portrait' : ''}
+          >
             {heroImage ? (
-              <img
-                src={heroImage}
-                alt={displayName}
-                className="w-full h-full object-cover transition-transform duration-700 group-hover:scale-105"
-                draggable="false"
-              />
+              <>
+                <img
+                  src={heroImage}
+                  alt={displayName}
+                  className="w-full h-full object-cover transition-transform duration-700 group-hover:scale-105"
+                  draggable="false"
+                />
+                <div className="absolute inset-0 bg-black/40 opacity-0 group-hover:opacity-100 flex items-center justify-center transition-opacity">
+                  <Maximize2 className="w-6 h-6 text-white drop-shadow-md" />
+                </div>
+              </>
             ) : (
               <div className="w-full h-full flex items-center justify-center bg-white/[0.03]">
                 <Users className="w-20 h-20 text-surface-500 stroke-1" />
@@ -565,21 +580,56 @@ export function ArtistDetailView({
                     <div className="glass-panel rounded-2xl overflow-hidden border border-white/[0.06]">
                       <table className="w-full text-left border-collapse">
                         <tbody className="divide-y divide-white/[0.03]">
-                          {group.tracks.map((track, idx) => (
-                            <TrackRow
-                        {...selection.rowProps(track, group.tracks)}
-                              key={track.id}
-                              track={track}
-                              index={idx}
-                              onPlay={(t) => playTrack(t, tracks)}
-                              isPlaying={currentTrack?.id === track.id}
-                              user={user}
-                              onEditTags={onEditTags}
-                              onGoToAlbum={onGoToAlbum}
-                              onGoToArtist={onGoToArtist}
-                              onAddToPlaylist={onAddToPlaylist}
-                            />
-                          ))}
+                          {(() => {
+                            const { discs, isMultiDisc } = groupTracksByDisc(group.tracks);
+                            if (!isMultiDisc) {
+                              return group.tracks.map((track, idx) => (
+                                <TrackRow
+                                  {...selection.rowProps(track, group.tracks)}
+                                  key={track.id}
+                                  track={track}
+                                  index={idx}
+                                  onPlay={(t) => playTrack(t, tracks)}
+                                  isPlaying={currentTrack?.id === track.id}
+                                  user={user}
+                                  onEditTags={onEditTags}
+                                  onGoToAlbum={onGoToAlbum}
+                                  onGoToArtist={onGoToArtist}
+                                  onAddToPlaylist={onAddToPlaylist}
+                                />
+                              ));
+                            }
+                            return discs.map((disc) => (
+                              <Fragment key={`${group.id}-disc-${disc.discNumber}`}>
+                                <tr className="disc-header-row bg-white/[0.025] border-y border-white/[0.06]">
+                                  <td colSpan={8} className="px-3 sm:px-4 py-2">
+                                    <div className="flex items-center gap-2 text-xs font-bold text-white">
+                                      <Disc className="w-3.5 h-3.5 text-accent shrink-0" />
+                                      <span>Disc {disc.discNumber}</span>
+                                      {disc.subtitle && (
+                                        <span className="text-surface-400 font-medium truncate">— {disc.subtitle}</span>
+                                      )}
+                                    </div>
+                                  </td>
+                                </tr>
+                                {disc.tracks.map((track, discIdx) => (
+                                  <TrackRow
+                                    {...selection.rowProps(track, group.tracks)}
+                                    key={track.id}
+                                    track={track}
+                                    index={discIdx}
+                                    onPlay={(t) => playTrack(t, tracks)}
+                                    isPlaying={currentTrack?.id === track.id}
+                                    user={user}
+                                    onEditTags={onEditTags}
+                                    onGoToAlbum={onGoToAlbum}
+                                    onGoToArtist={onGoToArtist}
+                                    onAddToPlaylist={onAddToPlaylist}
+                                  />
+                                ))}
+                              </Fragment>
+                            ));
+                          })()}
                         </tbody>
                       </table>
                     </div>
@@ -595,6 +645,14 @@ export function ArtistDetailView({
             </section>
           )}
         </div>
+      )}
+
+      {showPortraitModal && heroImage && (
+        <CoverModal
+          coverPath={heroImage}
+          title={displayName}
+          onClose={() => setShowPortraitModal(false)}
+        />
       )}
     </div>
   );
