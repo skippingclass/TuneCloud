@@ -4,23 +4,9 @@ import { useState, useEffect, useRef } from 'react';
 import { Search, Users, Loader2, ChevronLeft, ChevronRight, ArrowUpDown } from 'lucide-react';
 import { api } from '../api.js';
 import { ArtistCard } from '../components/cards/ArtistCard.jsx';
+import { loadArtistImageCache, saveArtistImageCache } from '../utils/artistImages.js';
 
-const ARTIST_IMG_CACHE_KEY = 'tunecloud-artist-images';
 export const DEFAULT_ARTISTS_PAGE_SIZE = 48;
-
-function loadArtistImageCache() {
-  try {
-    return JSON.parse(localStorage.getItem(ARTIST_IMG_CACHE_KEY)) || {};
-  } catch {
-    return {};
-  }
-}
-
-function saveArtistImageCache(cache) {
-  try {
-    localStorage.setItem(ARTIST_IMG_CACHE_KEY, JSON.stringify(cache));
-  } catch {}
-}
 
 export function ArtistsView({ onArtistClick }) {
   const [artists, setArtists] = useState([]);

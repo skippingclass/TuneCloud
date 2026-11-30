@@ -1500,6 +1500,344 @@ select option { background: #19191e; color: #ececf1; }
 /* Keep the icon above the input’s glass background and backdrop filter. */
 .global-search-icon { z-index: 1; color: #b9b9c6; }
 
+/* Search View — clean minimalist hierarchy matching .home-content */
+.search-view {
+  min-width: 0;
+  width: 100%;
+  max-width: 1440px;
+  margin: 0 auto;
+  display: flex;
+  flex-direction: column;
+  gap: 32px;
+}
+.search-header {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+.search-bar-wrap {
+  position: relative;
+  display: flex;
+  align-items: center;
+  width: 100%;
+  max-width: 640px;
+}
+.search-bar-icon {
+  position: absolute;
+  left: 16px;
+  color: #9596a3;
+  pointer-events: none;
+  z-index: 1;
+}
+.search-hero-input {
+  width: 100%;
+  height: 46px;
+  padding: 0 44px;
+  border-radius: 14px;
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  background: rgba(255, 255, 255, 0.035);
+  color: var(--theme-text, #f3f3f6);
+  font-size: 14px;
+  outline: none;
+  transition: background 0.16s, border-color 0.16s, box-shadow 0.16s;
+}
+.search-hero-input::placeholder {
+  color: #7d7e8b;
+}
+.search-hero-input:focus {
+  background: rgba(255, 255, 255, 0.055);
+  border-color: color-mix(in srgb, var(--theme-primary) 55%, rgba(255, 255, 255, 0.18));
+  box-shadow: 0 0 0 3px color-mix(in srgb, var(--theme-primary) 14%, transparent);
+}
+.search-bar-clear {
+  position: absolute;
+  right: 10px;
+  width: 28px;
+  height: 28px;
+  border-radius: 8px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: #8b8c98;
+  transition: color 0.15s, background 0.15s;
+}
+.search-bar-clear:hover {
+  color: #fff;
+  background: rgba(255, 255, 255, 0.08);
+}
+.search-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+.search-tabs {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+.search-tab {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  height: 32px;
+  padding: 0 13px;
+  border-radius: 999px;
+  border: 1px solid rgba(255, 255, 255, 0.07);
+  background: rgba(255, 255, 255, 0.025);
+  color: #a6a7b3;
+  font-size: 12px;
+  font-weight: 500;
+  transition: background 0.15s, border-color 0.15s, color 0.15s;
+}
+.search-tab:hover {
+  color: #fff;
+  background: rgba(255, 255, 255, 0.06);
+  border-color: rgba(255, 255, 255, 0.14);
+}
+.search-tab.is-active {
+  background: rgba(255, 255, 255, 0.12);
+  border-color: rgba(255, 255, 255, 0.22);
+  color: #fff;
+}
+.search-tab.is-empty:not(.is-active) {
+  opacity: 0.48;
+}
+.search-tab-count {
+  font-size: 11px;
+  color: #8a8b97;
+  font-variant-numeric: tabular-nums;
+}
+.search-tab.is-active .search-tab-count {
+  color: #d6d6df;
+}
+.search-status {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 28px;
+  font-size: 12px;
+  color: #8b8c98;
+}
+.search-empty-hub,
+.search-results {
+  display: flex;
+  flex-direction: column;
+  gap: 32px;
+  min-width: 0;
+}
+.search-recent-list {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.search-recent-chip {
+  display: inline-flex;
+  align-items: center;
+  max-width: 260px;
+  border-radius: 10px;
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  background: rgba(255, 255, 255, 0.03);
+  transition: background 0.15s, border-color 0.15s;
+}
+.search-recent-chip:hover {
+  background: rgba(255, 255, 255, 0.065);
+  border-color: rgba(255, 255, 255, 0.15);
+}
+.search-recent-trigger {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+  padding: 7px 8px 7px 12px;
+  font-size: 12px;
+  font-weight: 500;
+  color: #d7d7e0;
+}
+.search-recent-trigger:hover {
+  color: #fff;
+}
+.search-recent-remove {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 7px 9px 7px 4px;
+  color: #7c7d8a;
+  transition: color 0.15s;
+}
+.search-recent-remove:hover {
+  color: #fff;
+}
+.search-hero-grid {
+  display: grid;
+  grid-template-columns: minmax(280px, 380px) minmax(0, 1fr);
+  gap: 24px;
+  align-items: stretch;
+}
+.search-hero-single {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 24px;
+}
+.search-hero-single .search-top-card {
+  max-width: 440px;
+}
+@media (max-width: 1023px) {
+  .search-hero-grid {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 28px;
+  }
+}
+.search-top-card {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  min-height: 224px;
+  padding: 22px;
+  border-radius: 16px;
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  background: rgba(255, 255, 255, 0.03);
+  cursor: pointer;
+  outline: none;
+  transition: background 0.18s, border-color 0.18s;
+}
+.search-top-card:hover,
+.search-top-card:focus-visible {
+  background: rgba(255, 255, 255, 0.055);
+  border-color: rgba(255, 255, 255, 0.16);
+}
+.search-top-art {
+  width: 92px;
+  height: 92px;
+  border-radius: 12px;
+  overflow: hidden;
+  background: rgba(255, 255, 255, 0.04);
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  box-shadow: 0 10px 28px rgba(0, 0, 0, 0.35);
+  flex-shrink: 0;
+}
+.search-top-art.is-artist {
+  border-radius: 999px;
+}
+.search-top-art img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+.search-type-pill {
+  display: inline-flex;
+  align-items: center;
+  padding: 2px 9px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.07);
+  color: #d8d8e2;
+  font-size: 11px;
+  font-weight: 500;
+}
+.search-top-play {
+  position: absolute;
+  right: 20px;
+  bottom: 20px;
+  width: 44px;
+  height: 44px;
+  border-radius: 999px;
+  background: var(--theme-primary);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.4);
+  opacity: 0;
+  transform: translateY(4px);
+  transition: opacity 0.18s, transform 0.18s;
+}
+.search-top-card:hover .search-top-play,
+.search-top-card:focus-within .search-top-play,
+.search-top-play.is-visible {
+  opacity: 1;
+  transform: translateY(0);
+}
+.search-top-play:hover {
+  transform: scale(1.06);
+}
+.search-songs-list {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 6px;
+  border-radius: 16px;
+  border: 1px solid rgba(255, 255, 255, 0.07);
+  background: rgba(255, 255, 255, 0.02);
+}
+.search-song-row {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-height: 54px;
+  padding: 6px 10px;
+  border-radius: 10px;
+  cursor: pointer;
+  transition: background 0.14s;
+}
+.search-song-row:hover {
+  background: rgba(255, 255, 255, 0.055);
+}
+.search-song-row.is-current {
+  background: color-mix(in srgb, var(--theme-primary) 10%, transparent);
+}
+.search-song-art {
+  position: relative;
+  width: 42px;
+  height: 42px;
+  border-radius: 8px;
+  overflow: hidden;
+  background: rgba(255, 255, 255, 0.04);
+  border: 1px solid rgba(255, 255, 255, 0.07);
+  flex-shrink: 0;
+}
+.search-song-art img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+.search-song-play {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: rgba(0, 0, 0, 0.52);
+  opacity: 0;
+  transition: opacity 0.14s;
+}
+.search-song-row:hover .search-song-play,
+.search-song-row:focus-within .search-song-play,
+.search-song-play.is-visible {
+  opacity: 1;
+}
+.search-no-results {
+  padding: 40px 24px;
+  border-radius: 16px;
+  border: 1px solid rgba(255, 255, 255, 0.06);
+  background: rgba(255, 255, 255, 0.02);
+  text-align: center;
+}
+@media (max-width: 640px) {
+  .search-view {
+    gap: 24px;
+  }
+  .search-top-card {
+    min-height: 196px;
+    padding: 18px;
+  }
+  .search-top-play {
+    opacity: 1;
+    transform: none;
+  }
+}
+
 /* TuneCloud controls: real DOM popovers, themed outside overflow-clipped toolbars. */
 .tc-select { display: inline-flex; align-items: center; justify-content: space-between; gap: 14px; min-width: 100px; max-width: 100%; height: 36px; padding: 0 11px; border: 1px solid #ffffff18; border-radius: 10px; background: #ffffff06; color: var(--theme-text, #e4e4eb); font-size: 12px; text-align: left; cursor: pointer; transition: background .15s, border-color .15s; }
 .tc-select > span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }

@@ -599,12 +599,13 @@ export default async function trackRoutes(fastify) {
     const safeLimit = Math.min(Math.max(1, parseInt(limit, 10) || 30), 100);
 
     const trackParams = [];
-    const trackWhere = buildSearchPredicate(['t.title', 'a.name', 't.track_artist_credit', 'al.title'], cleanQ, trackParams);
+    const trackWhere = buildSearchPredicate(['t.title', 'a.name', 't.track_artist_credit', 'al.title', 't.genre'], cleanQ, trackParams);
     const trackRank = buildSearchRank('t.title', cleanQ, trackParams);
     trackParams.push(safeLimit);
     const tracks = await query(
       `SELECT t.id, t.title, t.file_name, t.duration, t.track_number, t.format,
               (t.missing_since IS NULL) AS available,
+              COALESCE(t.play_count, 0)::int as play_count,
               COALESCE(t.track_artist_credit, a.name) as artist, a.name as primary_artist, a.id as artist_id, al.title as album, al.id as album_id,
               COALESCE(t.cover_path, al.cover_path) as cover_path
        FROM tracks t
@@ -612,13 +613,13 @@ export default async function trackRoutes(fastify) {
        LEFT JOIN albums al ON t.album_id = al.id
        WHERE ${trackWhere}
          AND t.missing_since IS NULL
-       ORDER BY ${trackRank}, t.title ASC, t.id ASC
+       ORDER BY ${trackRank}, COALESCE(t.play_count, 0) DESC, t.title ASC, t.id ASC
        LIMIT $${trackParams.length}`,
       trackParams
     );
 
     const albumParams = [];
-    const albumWhere = buildSearchPredicate(['al.title', 'a.name'], cleanQ, albumParams);
+    const albumWhere = buildSearchPredicate(['al.title', 'a.name', 'al.genre'], cleanQ, albumParams);
     const albumRank = buildSearchRank('al.title', cleanQ, albumParams);
     albumParams.push(safeLimit);
     const albums = await query(

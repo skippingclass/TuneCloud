@@ -400,7 +400,10 @@ function MainLayout({ user, onLogout }) {
             {route.view === 'search' && (
               <SearchView
                 initialQuery={searchQuery}
-                onQueryChange={setSearchQuery}
+                onQueryChange={(q) => {
+                  setSearchQuery(q);
+                  navigateTo('search', q, { replace: true });
+                }}
                 onAlbumClick={handleAlbumClick}
                 onArtistClick={handleArtistClick}
                 user={user}
