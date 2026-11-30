@@ -4,9 +4,19 @@ export const AUTH_EXPIRED_EVENT = 'tunecloud:auth-expired';
 
 const authExpiredListeners = new Set();
 const trackUpdatedListeners = new Set();
+const lyricsSettingsListeners = new Set();
 export function onTrackUpdated(listener) {
   trackUpdatedListeners.add(listener);
   return () => trackUpdatedListeners.delete(listener);
+}
+export function onLyricsSettingsChanged(listener) {
+  lyricsSettingsListeners.add(listener);
+  return () => lyricsSettingsListeners.delete(listener);
+}
+function emitLyricsSettingsChanged() {
+  lyricsSettingsListeners.forEach((fn) => {
+    try { fn(); } catch {}
+  });
 }
 
 export class ApiError extends Error {
@@ -229,6 +239,17 @@ export const api = {
   lastfmResetTrack: (id) => fetchJson(`/lastfm/tracks/${id}`, { method: 'DELETE' }),
   lastfmBlockArtist: (id, blocked) => fetchJson(`/lastfm/artists/${id}`, { method: 'PUT', body: JSON.stringify({ blocked }) }),
   lyrics: (params, opts) => fetchJson(`/lyrics?${new URLSearchParams(params)}`, opts),
+  lyricsSettings: (opts) => fetchJson('/lyrics/settings', opts),
+  saveLyricsSettings: async (sources) => {
+    const res = await fetchJson('/lyrics/settings', { method: 'PUT', body: JSON.stringify({ sources }) });
+    emitLyricsSettingsChanged();
+    return res;
+  },
+  clearLyricsCache: async () => {
+    const res = await fetchJson('/lyrics/cache', { method: 'DELETE' });
+    emitLyricsSettingsChanged();
+    return res;
+  },
   playlists: (opts) => fetchJson('/playlists', opts),
   playlist: (id, opts) => fetchJson(`/playlists/${id}`, opts),
   createPlaylist: (data) => fetchJson('/playlists', { method: 'POST', body: JSON.stringify(data) }),

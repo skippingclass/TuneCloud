@@ -138,6 +138,123 @@ export function parseLrc(text, duration = 0) {
   }));
 }
 
+function buildSyllableTokens(syllables) {
+  if (!Array.isArray(syllables) || syllables.length === 0) return null;
+  const tokens = [];
+  for (let s = 0; s < syllables.length; s++) {
+    const syl = syllables[s];
+    if (!syl || typeof syl.text !== 'string' || !syl.text.length || !Number.isFinite(syl.startMs)) continue;
+    const sStart = Math.max(0, Math.round(syl.startMs));
+    const sEnd = Number.isFinite(syl.endMs) && syl.endMs > sStart ? Math.round(syl.endMs) : sStart + 100;
+    const partOfWord = syl.partOfWord === true;
+    tokens.push({ text: syl.text, startMs: sStart, endMs: sEnd, isWord: true, partOfWord });
+    if (!partOfWord && s < syllables.length - 1) {
+      const nextSylStart = Number.isFinite(syllables[s + 1]?.startMs)
+        ? Math.round(syllables[s + 1].startMs)
+        : sEnd;
+      tokens.push({ text: ' ', startMs: sEnd, endMs: Math.max(sEnd, nextSylStart), isWord: false });
+    }
+  }
+  return tokens.some((t) => t.isWord) ? tokens : null;
+}
+
+export function parseRichLines(richLines, duration = 0) {
+  if (!Array.isArray(richLines) || richLines.length === 0) return null;
+  const lines = [];
+  const wordLines = new Map();
+  let hasWords = false;
+
+  for (let i = 0; i < richLines.length; i++) {
+    const raw = richLines[i];
+    if (!raw || typeof raw.text !== 'string' || !Number.isFinite(raw.startMs)) continue;
+
+    let background = null;
+    let bgMinStart = Infinity;
+    let bgMaxEnd = 0;
+    if (Array.isArray(raw.background) && raw.background.length > 0) {
+      const parsedBg = [];
+      for (const bg of raw.background) {
+        if (!bg || typeof bg.text !== 'string' || !bg.text.trim()) continue;
+        const bgStart = Number.isFinite(bg.startMs) ? Math.max(0, Math.round(bg.startMs)) : Math.max(0, Math.round(raw.startMs));
+        const bgEnd = Number.isFinite(bg.endMs) && bg.endMs > bgStart ? Math.round(bg.endMs) : bgStart + 800;
+        if (bgStart < bgMinStart) bgMinStart = bgStart;
+        if (bgEnd > bgMaxEnd) bgMaxEnd = bgEnd;
+        const bgWordTokens = buildSyllableTokens(bg.syllables);
+        parsedBg.push({
+          startMs: bgStart,
+          endMs: bgEnd,
+          text: bg.text,
+          ...(bgWordTokens ? { wordTokens: bgWordTokens } : {}),
+        });
+      }
+      if (parsedBg.length > 0) background = parsedBg;
+    }
+
+    const startMs = Math.max(0, Math.min(Math.round(raw.startMs), Number.isFinite(bgMinStart) ? bgMinStart : Infinity));
+    const nextStartMs = Number.isFinite(richLines[i + 1]?.startMs) ? Math.round(richLines[i + 1].startMs) : null;
+    const candidateEnd = Math.max(
+      Number.isFinite(raw.endMs) ? Math.round(raw.endMs) : 0,
+      bgMaxEnd
+    );
+    const rawEndMs = candidateEnd > startMs ? candidateEnd : null;
+
+    let endMs;
+    if (nextStartMs !== null) {
+      // Keep the line highlighted across short gaps; release it on genuine instrumental breaks (>1.8s).
+      endMs = rawEndMs !== null && nextStartMs - rawEndMs > 1800
+        ? Math.min(nextStartMs, rawEndMs + 400)
+        : nextStartMs;
+    } else if (rawEndMs !== null) {
+      endMs = rawEndMs + 600;
+    } else {
+      endMs = duration * 1000 > startMs ? duration * 1000 : Infinity;
+    }
+
+    const wordTokens = buildSyllableTokens(raw.syllables);
+    if (wordTokens) {
+      hasWords = true;
+      if (!wordLines.has(startMs)) wordLines.set(startMs, wordTokens);
+    }
+
+    const line = { startMs, endMs, text: raw.text };
+    if (raw.opposite === true) line.opposite = true;
+    if (background) line.background = background;
+    if (wordTokens) line.wordTokens = wordTokens;
+    lines.push(line);
+  }
+
+  if (lines.length === 0) return null;
+  return { lines, wordLines: hasWords ? wordLines : null };
+}
+
+/**
+ * Groups consecutive word/syllable tokens that belong to the same word (not separated by whitespace)
+ * so wrapped lines never break mid-word between syllables.
+ */
+export function groupWordTokens(tokens) {
+  if (!Array.isArray(tokens) || tokens.length === 0) return [];
+  const groups = [];
+  let run = [];
+
+  const flush = () => {
+    if (run.length === 0) return;
+    if (run.length === 1) groups.push({ type: 'word', token: run[0] });
+    else groups.push({ type: 'group', tokens: run });
+    run = [];
+  };
+
+  for (const tok of tokens) {
+    if (tok.isWord) {
+      run.push(tok);
+    } else {
+      flush();
+      groups.push({ type: 'space', text: tok.text });
+    }
+  }
+  flush();
+  return groups;
+}
+
 export function activeLineIndex(lines, currentTime) {
   const timeMs = currentTime * 1000;
   let low = 0, high = lines.length - 1, result = -1;

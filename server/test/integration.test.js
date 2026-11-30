@@ -288,6 +288,10 @@ test('PostgreSQL integration: session security, playlists, tags, scanner and pag
         VALUES ($1,'lyrics-provider.mp3','Lyrics Test Song',$2,120) RETURNING id`, [lyricsFile, artistId])).rows[0].id;
       const requests = [];
       const originalContact = process.env.LRC_RED_CONTACT_EMAIL;
+      const originalSpicyKey = process.env.SPICY_LYRICS_API_KEY;
+      const originalSpicySecret = process.env.SPICY_LYRICS_SECRET_KEY;
+      delete process.env.SPICY_LYRICS_API_KEY;
+      delete process.env.SPICY_LYRICS_SECRET_KEY;
       try {
         globalThis.fetch = async url => {
           requests.push(String(url));
@@ -334,13 +338,124 @@ test('PostgreSQL integration: session security, playlists, tags, scanner and pag
         assert.equal(requests.length, 1);
 
         await query('DELETE FROM track_lyrics WHERE track_id=$1', [lyricsId]);
+        requests.length = 0;
+        process.env.SPICY_LYRICS_API_KEY = 'sl_sk_integration_test_key_12345';
+        globalThis.fetch = async url => {
+          requests.push(String(url));
+          if (String(url).includes('api.spicylyrics.org/v1/tracks/search')) {
+            return new Response(JSON.stringify({
+              Status: 200,
+              Body: { results: [{ id: 'SpotifyId1234567890123', title: 'Lyrics Test Song', artists: ['Lyrics Test Artist'], duration: 120, tier: 'exact', variants: [] }] },
+            }));
+          }
+          if (String(url).includes('api.spicylyrics.org/v1/lyrics/')) {
+            return new Response(JSON.stringify({
+              Status: 200,
+              Body: {
+                Type: 'Syllable',
+                source: 'spicy_lyrics',
+                UploadAttribution: {
+                  Uploader: { id: '1', username: 'u1', url: 'https://spicylyrics.org/uid/1' },
+                },
+                Content: [{
+                  Type: 'Vocal',
+                  OppositeAligned: false,
+                  Lead: {
+                    StartTime: 1,
+                    EndTime: 2,
+                    Syllables: [{ Text: 'Spicy', StartTime: 1, EndTime: 1.5, IsPartOfWord: false }, { Text: 'line', StartTime: 1.5, EndTime: 2, IsPartOfWord: false }],
+                  },
+                }],
+              },
+            }));
+          }
+          throw new Error('lrc.red and LRCLIB must not be called after Spicy Lyrics succeeds');
+        };
+        const spicyFirst = await call('GET', `/api/lyrics?id=${lyricsId}`, owner);
+        assert.equal(spicyFirst.statusCode, 200);
+        assert.equal(spicyFirst.json().source, 'spicy_lyrics');
+        assert.equal(spicyFirst.json().attribution.provider, 'spicy_lyrics');
+        assert.equal(spicyFirst.json().attribution.uploader.username, 'u1');
+        assert.equal(spicyFirst.json().richLines.length, 1);
+        assert.equal(requests.length, 2);
+        const spicyCached = await call('GET', `/api/lyrics?id=${lyricsId}`, owner);
+        assert.deepEqual(spicyCached.json(), spicyFirst.json());
+        assert.equal(requests.length, 2, 'cached Spicy Lyrics responses do not refetch');
+        delete process.env.SPICY_LYRICS_API_KEY;
+
+        await query('DELETE FROM track_lyrics WHERE track_id=$1', [lyricsId]);
         await fs.writeFile(lyricsFile.replace('.mp3', '.lrc'), '[00:01.00]Local line');
         globalThis.fetch = async () => { throw new Error('local synchronized lyrics must win'); };
         const local = await call('GET', `/api/lyrics?id=${lyricsId}`, owner);
         assert.equal(local.json().source, 'local');
+
+        // User-configurable lyrics source priority and disabling (including local & embedded).
+        const settingsDefault = await call('GET', '/api/lyrics/settings', owner);
+        assert.equal(settingsDefault.statusCode, 200);
+        assert.equal(settingsDefault.json().isDefault, true);
+        assert.deepEqual(settingsDefault.json().sources.map(s => s.id), ['local', 'embedded', 'spicy_lyrics', 'lrc.red', 'lrclib']);
+
+        const updatePrefs = await call('PUT', '/api/lyrics/settings', owner, {
+          sources: [
+            { id: 'lrclib', enabled: true },
+            { id: 'local', enabled: false },
+            { id: 'embedded', enabled: false },
+            { id: 'spicy_lyrics', enabled: false },
+            { id: 'lrc.red', enabled: false },
+          ],
+        });
+        assert.equal(updatePrefs.statusCode, 200);
+        assert.equal(updatePrefs.json().isDefault, false);
+
+        requests.length = 0;
+        globalThis.fetch = async url => {
+          requests.push(String(url));
+          return new Response(JSON.stringify({ syncedLyrics: '[00:01.00]LRCLIB won over disabled local' }));
+        };
+        const overridden = await call('GET', `/api/lyrics?id=${lyricsId}`, owner);
+        assert.equal(overridden.statusCode, 200);
+        assert.equal(overridden.json().source, 'lrclib');
+        assert.equal(overridden.json().lyrics, '[00:01.00]LRCLIB won over disabled local');
+        assert.equal(requests.length, 1);
+
+        // Disabling every source skips disk and network and returns 404.
+        await call('PUT', '/api/lyrics/settings', owner, {
+          sources: [
+            { id: 'local', enabled: false },
+            { id: 'embedded', enabled: false },
+            { id: 'spicy_lyrics', enabled: false },
+            { id: 'lrc.red', enabled: false },
+            { id: 'lrclib', enabled: false },
+          ],
+        });
+        globalThis.fetch = async () => { throw new Error('disabled sources must not hit network'); };
+        const allOff = await call('GET', `/api/lyrics?id=${lyricsId}`, owner);
+        assert.equal(allOff.statusCode, 404);
+
+        // Admin can clear lyrics cache; regular user cannot.
+        const forbiddenClear = await call('DELETE', '/api/lyrics/cache', other);
+        assert.equal(forbiddenClear.statusCode, 403);
+        const cleared = await call('DELETE', '/api/lyrics/cache', admin);
+        assert.equal(cleared.statusCode, 200);
+        assert.ok(cleared.json().cleared >= 1);
+
+        // Restore default lyrics source settings for owner.
+        await call('PUT', '/api/lyrics/settings', owner, {
+          sources: [
+            { id: 'local', enabled: true },
+            { id: 'embedded', enabled: true },
+            { id: 'spicy_lyrics', enabled: true },
+            { id: 'lrc.red', enabled: true },
+            { id: 'lrclib', enabled: true },
+          ],
+        });
       } finally {
         globalThis.fetch = originalFetch;
         process.env.LRC_RED_CONTACT_EMAIL = originalContact;
+        if (originalSpicyKey === undefined) delete process.env.SPICY_LYRICS_API_KEY;
+        else process.env.SPICY_LYRICS_API_KEY = originalSpicyKey;
+        if (originalSpicySecret === undefined) delete process.env.SPICY_LYRICS_SECRET_KEY;
+        else process.env.SPICY_LYRICS_SECRET_KEY = originalSpicySecret;
       }
     });
 

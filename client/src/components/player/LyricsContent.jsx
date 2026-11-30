@@ -3,7 +3,7 @@ import { Loader2, Mic2, RefreshCw } from 'lucide-react';
 import { usePlayer } from '../../context/PlayerContext.jsx';
 import { useOptionalTheme } from '../../context/ThemeContext.jsx';
 import { useTrackLyrics } from '../../hooks/useTrackLyrics.js';
-import { activeLineIndex } from '../../utils/lyrics.js';
+import { activeLineIndex, groupWordTokens } from '../../utils/lyrics.js';
 import {
   BLOOM,
   SpicyPlaybackClock,
@@ -13,6 +13,79 @@ import {
   sweepEdges,
   wipeStops,
 } from '../../utils/spicyBloom.js';
+
+function renderGroupedTokens(groups, wordClass) {
+  return groups.map((item, gi) => {
+    if (item.type === 'word') {
+      return <span key={gi} className={wordClass}>{item.token.text}</span>;
+    }
+    if (item.type === 'group') {
+      return (
+        <span key={gi} className="lyrics-word-group">
+          {item.tokens.map((tok, ti) => (
+            <span key={ti} className={wordClass}>{tok.text}</span>
+          ))}
+        </span>
+      );
+    }
+    return <Fragment key={gi}>{item.text}</Fragment>;
+  });
+}
+
+function applySpanSweep(wordEls, starts, ends, metrics, t, reducedMotion, liftMultiplier = 1) {
+  const n = Math.min(wordEls.length, starts.length);
+  if (n === 0) return;
+  if (reducedMotion || !metrics) {
+    for (let i = 0; i < n; i++) {
+      const lit = t >= starts[i];
+      const el = wordEls[i];
+      el.style.setProperty('--w-s1', lit ? '150%' : '-100%');
+      el.style.setProperty('--w-s2', lit ? '150%' : '-100%');
+      el.style.setProperty('--w-lift', '0px');
+      el.style.setProperty('--w-glow', lit ? '0.12' : '0');
+    }
+    return;
+  }
+
+  const { spans, fade, fontSize } = metrics;
+  const edges = sweepEdges(spans, starts, ends, fade, t);
+  const liftScale = fontSize * BLOOM.LIFT_EM * liftMultiplier;
+
+  for (let i = 0; i < n; i++) {
+    const span = spans[i];
+    const pos = gradientPosition(edges[i], span.x, span.w, fade);
+    const [s1, s2] = wipeStops(pos, span.boxW, fade);
+    const liftPx = -bloomLift(t - starts[i]) * liftScale;
+
+    // Soft halo peaks subtly only while the light edge is crossing this word; zero before start.
+    const fillShare = Math.max(0, Math.min(1, (pos + 50) / 150));
+    const glowAlpha = fillShare <= 0.01 ? 0 : Math.sin(fillShare * Math.PI) * 0.28 + fillShare * 0.1;
+
+    const el = wordEls[i];
+    el.style.setProperty('--w-s1', `${(s1 * 100).toFixed(2)}%`);
+    el.style.setProperty('--w-s2', `${(s2 * 100).toFixed(2)}%`);
+    el.style.setProperty('--w-lift', `${liftPx.toFixed(2)}px`);
+    el.style.setProperty('--w-glow', glowAlpha.toFixed(3));
+  }
+}
+
+function bgPresence(startMs, endMs, t) {
+  const leadIn = 140;
+  const attack = 220;
+  const release = 340;
+  if (t <= startMs - leadIn) return 0;
+  if (t < startMs - leadIn + attack) {
+    const p = (t - (startMs - leadIn)) / attack;
+    return p * p * (3 - 2 * p);
+  }
+  if (t <= endMs + 80) return 1;
+  if (t < endMs + 80 + release) {
+    const p = (t - (endMs + 80)) / release;
+    const ease = 1 - p * p * (3 - 2 * p);
+    return 0.45 + 0.55 * ease;
+  }
+  return 0.45;
+}
 
 export function LyricsContent({ enabled = true, compact = false, result = null, showSource = true }) {
   const { currentTrack, currentTime, duration, isPlaying, audioRef, seek } = usePlayer();
@@ -34,11 +107,14 @@ export function LyricsContent({ enabled = true, compact = false, result = null, 
   }, [currentTrack?.id]);
 
   const activeLineObj = data?.synced && active >= 0 ? data.lines[active] : null;
-  // Only enable word-by-word bloom when the lyric source provides REAL word timestamps (e.g. lrc.red).
+  // Only enable word-by-word bloom when the lyric source provides REAL word/syllable timestamps (Spicy Lyrics, lrc.red).
   const activeWordTokens = activeLineObj && lyricsGlow
-    ? (data.wordLines?.get(activeLineObj.startMs) || null)
+    ? (activeLineObj.wordTokens || data.wordLines?.get(activeLineObj.startMs) || null)
     : null;
+  const activeBgGroups = activeLineObj?.background?.length ? activeLineObj.background : null;
   const wordBloomActive = Boolean(activeWordTokens && activeWordTokens.length > 0);
+  const groupedActiveTokens = wordBloomActive ? groupWordTokens(activeWordTokens) : null;
+  const hasActiveBgAnimation = Boolean(!compact && activeBgGroups && activeBgGroups.length > 0);
 
   // Scroll smoothly only when the active line changes.
   useEffect(() => {
@@ -53,22 +129,45 @@ export function LyricsContent({ enabled = true, compact = false, result = null, 
     container.scrollTo?.({ top: Math.max(0, top), behavior: reducedMotion ? 'instant' : 'smooth' });
   }, [active, currentTrack?.id, compact, enabled]);
 
-  // 1:1 Spicy Lyrics Mobile Bloom sweep: continuous pixel-space light edge + 2-stage smooth clock + damped spring lift.
+  // 1:1 Spicy Lyrics Mobile Bloom sweep for lead AND background vocals: continuous pixel-space light edge + smooth clock + spring lift.
   useEffect(() => {
     const lineEl = activeLine.current;
-    if (!lineEl || !activeLineObj || !wordBloomActive) return undefined;
+    if (!lineEl || !activeLineObj || (!wordBloomActive && !hasActiveBgAnimation)) return undefined;
     const reducedMotion = typeof window !== 'undefined' && window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
-    const wordEls = Array.from(lineEl.querySelectorAll('.lyrics-word'));
-    const wordTokens = activeWordTokens.filter((t) => t.isWord);
-    const n = Math.min(wordEls.length, wordTokens.length);
-    if (n === 0) return undefined;
 
-    const starts = wordTokens.slice(0, n).map((w) => w.startMs);
-    const ends = wordTokens.slice(0, n).map((w) => w.endMs);
-    let metrics = measureWordSpans(wordEls, wordTokens);
+    const leadEls = wordBloomActive ? Array.from(lineEl.querySelectorAll('.lyrics-word')) : [];
+    const leadWords = wordBloomActive ? activeWordTokens.filter((t) => t.isWord) : [];
+    const leadN = Math.min(leadEls.length, leadWords.length);
+    const leadStarts = leadWords.slice(0, leadN).map((w) => w.startMs);
+    const leadEnds = leadWords.slice(0, leadN).map((w) => w.endMs);
+    let leadMetrics = leadN > 0 ? measureWordSpans(leadEls, leadWords) : null;
+
+    const bgLineEls = hasActiveBgAnimation ? Array.from(lineEl.querySelectorAll('.lyrics-bg-line')) : [];
+    const bgTrackers = bgLineEls.map((el, bi) => {
+      const bg = activeBgGroups[bi];
+      if (!bg) return null;
+      const bgEls = lyricsGlow && bg.wordTokens ? Array.from(el.querySelectorAll('.lyrics-bg-word')) : [];
+      const bgWords = lyricsGlow && bg.wordTokens ? bg.wordTokens.filter((t) => t.isWord) : [];
+      const bn = Math.min(bgEls.length, bgWords.length);
+      return {
+        el,
+        startMs: bg.startMs,
+        endMs: bg.endMs,
+        wordEls: bgEls.slice(0, bn),
+        words: bgWords.slice(0, bn),
+        starts: bgWords.slice(0, bn).map((w) => w.startMs),
+        ends: bgWords.slice(0, bn).map((w) => w.endMs),
+        metrics: bn > 0 ? measureWordSpans(bgEls, bgWords) : null,
+      };
+    }).filter(Boolean);
+
+    if (leadN === 0 && bgTrackers.length === 0) return undefined;
 
     const onResize = () => {
-      metrics = measureWordSpans(wordEls, wordTokens);
+      if (leadN > 0) leadMetrics = measureWordSpans(leadEls, leadWords);
+      for (const bg of bgTrackers) {
+        if (bg.wordEls.length > 0) bg.metrics = measureWordSpans(bg.wordEls, bg.words);
+      }
     };
     window.addEventListener?.('resize', onResize);
 
@@ -80,37 +179,18 @@ export function LyricsContent({ enabled = true, compact = false, result = null, 
       const smoothMs = clockRef.current.positionMs(measuredMs, isPlaying, speed, nowMs, durMs);
       const t = smoothMs - BLOOM.POSITION_SHIFT_MS;
 
-      if (reducedMotion || !metrics) {
-        for (let i = 0; i < n; i++) {
-          const lit = t >= starts[i];
-          const el = wordEls[i];
-          el.style.setProperty('--w-s1', lit ? '150%' : '-100%');
-          el.style.setProperty('--w-s2', lit ? '150%' : '-100%');
-          el.style.setProperty('--w-lift', '0px');
-          el.style.setProperty('--w-glow', lit ? '0.12' : '0');
-        }
-        return;
+      if (leadN > 0) {
+        applySpanSweep(leadEls, leadStarts, leadEnds, leadMetrics, t, reducedMotion, 1);
       }
 
-      const { spans, fade, fontSize } = metrics;
-      const edges = sweepEdges(spans, starts, ends, fade, t);
-      const liftScale = fontSize * BLOOM.LIFT_EM;
-
-      for (let i = 0; i < n; i++) {
-        const span = spans[i];
-        const pos = gradientPosition(edges[i], span.x, span.w, fade);
-        const [s1, s2] = wipeStops(pos, span.boxW, fade);
-        const liftPx = -bloomLift(t - starts[i]) * liftScale;
-
-        // Soft halo peaks subtly only while the light edge is crossing this word; zero before start.
-        const fillShare = Math.max(0, Math.min(1, (pos + 50) / 150));
-        const glowAlpha = fillShare <= 0.01 ? 0 : Math.sin(fillShare * Math.PI) * 0.28 + fillShare * 0.1;
-
-        const el = wordEls[i];
-        el.style.setProperty('--w-s1', `${(s1 * 100).toFixed(2)}%`);
-        el.style.setProperty('--w-s2', `${(s2 * 100).toFixed(2)}%`);
-        el.style.setProperty('--w-lift', `${liftPx.toFixed(2)}px`);
-        el.style.setProperty('--w-glow', glowAlpha.toFixed(3));
+      for (const bg of bgTrackers) {
+        const presence = reducedMotion
+          ? (t >= bg.startMs ? 1 : 0.35)
+          : bgPresence(bg.startMs, bg.endMs, t);
+        bg.el.style.setProperty('--bg-presence', presence.toFixed(3));
+        if (bg.wordEls.length > 0) {
+          applySpanSweep(bg.wordEls, bg.starts, bg.ends, bg.metrics, t, reducedMotion, 0.78);
+        }
       }
     };
 
@@ -131,7 +211,7 @@ export function LyricsContent({ enabled = true, compact = false, result = null, 
       window.removeEventListener?.('resize', onResize);
       if (rafId) cancelAnimationFrame(rafId);
     };
-  }, [activeLineObj, activeWordTokens, wordBloomActive, isPlaying, audioRef, currentTime, duration]);
+  }, [activeLineObj, activeWordTokens, activeBgGroups, wordBloomActive, hasActiveBgAnimation, lyricsGlow, isPlaying, audioRef, currentTime, duration]);
 
   return (
     <div
@@ -157,7 +237,7 @@ export function LyricsContent({ enabled = true, compact = false, result = null, 
                   aria-label={line.text || 'Instrumental'}
                   aria-current={isActive ? 'true' : undefined}
                   ref={isActive ? activeLine : null}
-                  className={`lyrics-line ${isActive ? 'is-active' : ''} ${active >= 0 && index < active ? 'is-past' : ''}`}
+                  className={`lyrics-line ${isActive ? 'is-active' : ''} ${active >= 0 && index < active ? 'is-past' : ''} ${line.opposite ? 'is-opposite' : ''}`}
                   onClick={() => seek(line.startMs / 1000)}
                   onKeyDown={event => {
                     if (event.key === 'Enter' || event.key === ' ') {
@@ -167,19 +247,35 @@ export function LyricsContent({ enabled = true, compact = false, result = null, 
                   }}
                 >
                   <p>
-                    {isActive && wordBloomActive
-                      ? activeWordTokens.map((tok, ti) =>
-                          tok.isWord ? (
-                            <span key={ti} className="lyrics-word">{tok.text}</span>
-                          ) : (
-                            <Fragment key={ti}>{tok.text}</Fragment>
-                          )
-                        )
+                    {isActive && groupedActiveTokens
+                      ? renderGroupedTokens(groupedActiveTokens, 'lyrics-word')
                       : (line.text || '♪')}
                   </p>
+                  {line.background?.length > 0 && (
+                    <span className="lyrics-bg-wrap">
+                      {line.background.map((bg, bi) => {
+                        const bgBloom = !compact && isActive && lyricsGlow && bg.wordTokens?.length > 0;
+                        return (
+                          <span key={bi} className={`lyrics-bg-line ${bgBloom ? 'has-bloom' : ''}`}>
+                            {bgBloom
+                              ? renderGroupedTokens(groupWordTokens(bg.wordTokens), 'lyrics-bg-word')
+                              : bg.text}
+                          </span>
+                        );
+                      })}
+                    </span>
+                  )}
                 </div>
               );
             }) : <p className="lyrics-plain">{data.text}</p>}
+            {!compact && data.attribution && (data.attribution.songWriters?.length > 0 || data.attribution.provider === 'spicy_lyrics') && (
+              <footer className="lyrics-credits">
+                {data.attribution.songWriters?.length > 0 && (
+                  <p className="lyrics-writers">Written by {data.attribution.songWriters.join(', ')}</p>
+                )}
+                <div className="lyrics-credits-source"><LyricsSource data={data} /></div>
+              </footer>
+            )}
           </div>
           {showSource && <div className="lyrics-source"><LyricsSource data={data} /></div>}
         </>
@@ -188,8 +284,48 @@ export function LyricsContent({ enabled = true, compact = false, result = null, 
   );
 }
 
+function ContributorCredit({ contributor }) {
+  if (!contributor?.username) return null;
+  if (typeof contributor.url === 'string' && contributor.url.startsWith('https://')) {
+    return <a href={contributor.url} target="_blank" rel="noopener noreferrer">{contributor.username}</a>;
+  }
+  return <span>{contributor.username}</span>;
+}
+
 export function LyricsSource({ data, loading = false }) {
   if (loading || !data || data.notFound) return null;
+
+  if (data.attribution) {
+    const { provider, uploader, maker } = data.attribution;
+    if (provider === 'apple_music') return <span>Lyrics via Apple Music</span>;
+    if (provider === 'spotify') return <span>Lyrics via Spotify</span>;
+
+    const isCommunity = provider === 'spicy_lyrics';
+    const samePerson = Boolean(
+      isCommunity && uploader && maker && (
+        (uploader.id && maker.id && uploader.id === maker.id) ||
+        uploader.username === maker.username
+      )
+    );
+
+    return (
+      <span className="lyrics-source-attribution">
+        <span>
+          Lyrics via <a href="https://spicylyrics.org" target="_blank" rel="noopener noreferrer">Spicy Lyrics</a>
+        </span>
+        {isCommunity && samePerson && (
+          <span>· Synced &amp; uploaded by <ContributorCredit contributor={uploader} /></span>
+        )}
+        {isCommunity && !samePerson && maker?.username && (
+          <span>· Synced by <ContributorCredit contributor={maker} /></span>
+        )}
+        {isCommunity && !samePerson && uploader?.username && (
+          <span>· Uploaded by <ContributorCredit contributor={uploader} /></span>
+        )}
+      </span>
+    );
+  }
+
   return data.source === 'lrc.red'
     ? <a href="https://lrc.red" target="_blank" rel="noopener noreferrer">Lyrics via lrc.red</a>
     : <span>{data.synced ? 'synced via' : 'lyrics via'} {data.source || 'local'}</span>;

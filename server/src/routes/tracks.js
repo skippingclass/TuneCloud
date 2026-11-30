@@ -2,6 +2,13 @@ import { query, transaction } from '../db.js';
 import { requireAuth } from '../auth.js';
 import { escapeLike } from '../paths.js';
 import { fetchLrcRedLyrics } from '../lrc-red.js';
+import { fetchSpicyLyrics } from '../spicy-lyrics.js';
+import {
+  decorateLyricsSettings,
+  effectiveLyricsCacheKey,
+  getUserLyricsSources,
+  saveUserLyricsSources,
+} from '../lyrics-settings.js';
 import fs from 'fs';
 import path from 'path';
 import {
@@ -1003,11 +1010,38 @@ export default async function trackRoutes(fastify) {
     }
   });
 
-  // ---- Lyrics (Cache -> Local -> Embedded -> lrc.red -> LRCLIB -> Plain) ----
+  // ---- Lyrics settings & cache management ----
+  fastify.get('/api/lyrics/settings', { preHandler: requireAuth }, async (req) => {
+    const sources = await getUserLyricsSources(req.user?.id);
+    return decorateLyricsSettings(sources);
+  });
+
+  fastify.put('/api/lyrics/settings', { preHandler: requireAuth }, async (req, reply) => {
+    const rawSources = req.body?.sources;
+    if (!Array.isArray(rawSources)) {
+      return reply.status(400).send({ error: 'sources must be an array' });
+    }
+    const saved = await saveUserLyricsSources(req.user.id, rawSources);
+    return decorateLyricsSettings(saved);
+  });
+
+  fastify.delete('/api/lyrics/cache', { preHandler: requireAuth }, async (req, reply) => {
+    if (!req.user?.is_admin) {
+      return reply.status(403).send({ error: 'Admin access required' });
+    }
+    const result = await query('DELETE FROM track_lyrics');
+    return { cleared: result.rowCount || 0 };
+  });
+
+  // ---- Lyrics (Cache -> User-prioritized enabled sources -> Plain fallback) ----
   fastify.get('/api/lyrics', { preHandler: requireAuth }, async (req, reply) => {
     const { id, title, artist, duration } = req.query || {};
     let trackId = id ? parseInt(id, 10) : null;
     if (isNaN(trackId) || trackId <= 0) trackId = null;
+
+    const userSources = await getUserLyricsSources(req.user?.id);
+    const enabledSources = userSources.filter((s) => s.enabled).map((s) => s.id);
+    const enabledSet = new Set(enabledSources);
 
     let trackPath = null;
     let trackTitle = typeof title === 'string' ? title.slice(0, 200) : null;
@@ -1016,7 +1050,7 @@ export default async function trackRoutes(fastify) {
     let trackAlbum = null;
     let trackLyricsKey = null;
 
-    // 1. If trackId provided, check DB cache
+    // 1. If trackId provided, validate track and check DB cache
     let cachedPlain = null;
     if (trackId) {
       // Get track metadata from DB
@@ -1035,18 +1069,22 @@ export default async function trackRoutes(fastify) {
         return reply.status(404).send({ error: 'Track not found' });
       }
 
+      if (enabledSources.length === 0) {
+        return reply.status(404).send({ error: 'Lyrics not found' });
+      }
+
       // Strictly use DB metadata when id is provided
       trackPath = rows[0].file_path;
       trackTitle = rows[0].title || rows[0].file_name;
       trackArtist = rows[0].artist || null;
       trackDuration = rows[0].duration || null;
       trackAlbum = rows[0].album || null;
-      trackLyricsKey = rows[0].lyrics_key;
+      trackLyricsKey = effectiveLyricsCacheKey(rows[0].lyrics_key, userSources);
       const cached = await query(
-        'SELECT synced, type, lyrics, enhanced_lyrics, source, updated_at FROM track_lyrics WHERE track_id = $1 AND metadata_key = $2',
+        'SELECT synced, type, lyrics, enhanced_lyrics, source, provider_meta, updated_at FROM track_lyrics WHERE track_id = $1 AND metadata_key = $2',
         [trackId, trackLyricsKey]);
-      if (cached.rows[0]?.synced) {
-        let { synced, type, lyrics, enhanced_lyrics: enhancedLyrics, source } = cached.rows[0];
+      if (cached.rows[0]?.synced && enabledSet.has(cached.rows[0].source)) {
+        let { synced, type, lyrics, enhanced_lyrics: enhancedLyrics, source, provider_meta: providerMeta } = cached.rows[0];
         // One-time backfill for pre-migration lrc.red rows that had word timestamps stripped.
         if (source === 'lrc.red' && enhancedLyrics === null && trackTitle) {
           const refreshed = await fetchLrcRedLyrics({
@@ -1062,86 +1100,72 @@ export default async function trackRoutes(fastify) {
         }
         const out = { synced, type, lyrics, source };
         if (enhancedLyrics) out.enhancedLyrics = enhancedLyrics;
+        if (providerMeta?.attribution) out.attribution = providerMeta.attribution;
+        if (Array.isArray(providerMeta?.richLines) && providerMeta.richLines.length > 0) {
+          out.richLines = providerMeta.richLines;
+        }
         return out;
       }
-      if (cached.rows[0]?.lyrics?.trim()) {
+      if (cached.rows[0]?.lyrics?.trim() && enabledSet.has(cached.rows[0].source)) {
         cachedPlain = cached.rows[0];
       }
+    } else if (enabledSources.length === 0) {
+      return reply.status(404).send({ error: 'Lyrics not found' });
     }
 
     const cleanTitle = cleanTrackTitle(trackTitle);
 
-    // 2. Try local .lrc or .txt file next to trackPath
-    let localResult = null;
-    if (trackPath) {
-      localResult = await readLocalLyricsAsync(trackPath, cleanTitle);
-      if (localResult && localResult.synced) {
-        if (trackId) {
-          await saveLyricsToDb(trackId, localResult, trackLyricsKey);
-        }
-        return localResult;
-      }
-    }
-
-    // 3. Try embedded tags inside audio file
-    let embeddedResult = null;
-    if (trackPath) {
-      embeddedResult = await readEmbeddedLyrics(trackPath);
-      if (embeddedResult && embeddedResult.synced) {
-        if (trackId) {
-          await saveLyricsToDb(trackId, embeddedResult, trackLyricsKey);
-        }
-        return embeddedResult;
-      }
-    }
-
     // Avoid re-querying external providers when cached plain lyrics were already fetched recently.
     const recentExternalPlain = cachedPlain
-      && (cachedPlain.source === 'lrclib' || cachedPlain.source === 'lrc.red')
+      && (cachedPlain.source === 'lrclib' || cachedPlain.source === 'lrc.red' || cachedPlain.source === 'spicy_lyrics')
       && cachedPlain.updated_at
       && (Date.now() - new Date(cachedPlain.updated_at).getTime() < 7 * 24 * 60 * 60 * 1000);
 
-    // 4. Prefer lrc.red line timings before the LRCLIB fallback.
-    if (trackTitle && !recentExternalPlain) {
-      const redResult = await fetchLrcRedLyrics({
-        title: trackTitle, artist: trackArtist, album: trackAlbum, duration: trackDuration,
-      });
-      if (redResult) {
-        if (trackId) await saveLyricsToDb(trackId, redResult, trackLyricsKey);
-        return redResult;
+    let firstPlain = null;
+    const trackMeta = {
+      title: trackTitle,
+      artist: trackArtist,
+      album: trackAlbum,
+      duration: trackDuration,
+    };
+
+    for (const sourceId of enabledSources) {
+      let result = null;
+      if (sourceId === 'local') {
+        if (trackPath) result = await readLocalLyricsAsync(trackPath, cleanTitle);
+      } else if (sourceId === 'embedded') {
+        if (trackPath) result = await readEmbeddedLyrics(trackPath);
+      } else if (sourceId === 'spicy_lyrics') {
+        if (trackTitle && !recentExternalPlain) result = await fetchSpicyLyrics(trackMeta);
+      } else if (sourceId === 'lrc.red') {
+        if (trackTitle && !recentExternalPlain) result = await fetchLrcRedLyrics(trackMeta);
+      } else if (sourceId === 'lrclib') {
+        if (trackTitle && !recentExternalPlain) result = await fetchLrclibLyrics(trackMeta);
       }
+
+      if (!result) continue;
+      if (result.synced) {
+        if (trackId) await saveLyricsToDb(trackId, result, trackLyricsKey);
+        return result;
+      }
+      if (!firstPlain) firstPlain = result;
     }
 
-    // 5. LRCLIB synced lyrics take precedence over plain embedded/local text.
-    let lrclibResult = null;
-    if (trackTitle && !recentExternalPlain) {
-      lrclibResult = await fetchLrclibLyrics({
-        title: trackTitle,
-        artist: trackArtist,
-        album: trackAlbum,
-        duration: trackDuration,
-      });
-
-      if (lrclibResult && lrclibResult.synced) {
-        if (trackId) {
-          await saveLyricsToDb(trackId, lrclibResult, trackLyricsKey);
-        }
-        return lrclibResult;
-      }
-    }
-
-    // 6. Fall back to plain lyrics: embedded, local, LRCLIB, cached.
-    const bestPlain = embeddedResult || localResult || lrclibResult || cachedPlain;
+    // Fall back to the highest-priority plain lyrics (or cached plain).
+    const bestPlain = firstPlain || cachedPlain;
     if (bestPlain) {
       if (trackId && bestPlain !== cachedPlain) {
         await saveLyricsToDb(trackId, bestPlain, trackLyricsKey);
       }
-      return {
+      const out = {
         synced: Boolean(bestPlain.synced),
         type: bestPlain.type || 'plain',
         lyrics: bestPlain.lyrics,
         source: bestPlain.source,
       };
+      const attr = bestPlain.attribution || bestPlain.provider_meta?.attribution;
+      if (attr) out.attribution = attr;
+      return out;
     }
 
     return reply.status(404).send({ error: 'Lyrics not found' });
@@ -1155,18 +1179,23 @@ export default async function trackRoutes(fastify) {
           : result.source === 'lrc.red'
             ? ''
             : null;
+      const meta = {};
+      if (result.attribution) meta.attribution = result.attribution;
+      if (Array.isArray(result.richLines) && result.richLines.length > 0) meta.richLines = result.richLines;
+      const providerMeta = Object.keys(meta).length > 0 ? JSON.stringify(meta) : null;
       await query(
-        `INSERT INTO track_lyrics (track_id, synced, type, lyrics, enhanced_lyrics, source, metadata_key, updated_at)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, NOW())
+        `INSERT INTO track_lyrics (track_id, synced, type, lyrics, enhanced_lyrics, source, provider_meta, metadata_key, updated_at)
+         VALUES ($1, $2, $3, $4, $5, $6, $7::jsonb, $8, NOW())
          ON CONFLICT (track_id) DO UPDATE SET
            synced = EXCLUDED.synced,
            type = EXCLUDED.type,
            lyrics = EXCLUDED.lyrics,
            enhanced_lyrics = EXCLUDED.enhanced_lyrics,
            source = EXCLUDED.source,
+           provider_meta = EXCLUDED.provider_meta,
            metadata_key = EXCLUDED.metadata_key,
            updated_at = NOW()`,
-        [trackId, !!result.synced, result.type || 'plain', result.lyrics, enhancedValue, result.source || 'lrclib', metadataKey]
+        [trackId, !!result.synced, result.type || 'plain', result.lyrics, enhancedValue, result.source || 'lrclib', providerMeta, metadataKey]
       );
     } catch {}
   }

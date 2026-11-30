@@ -3,7 +3,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { pickMotionUrl } from '../src/hooks/useMotionCover.js';
 import { kawarpBlurRgba, KawarpClock, KAWARP_BLUR_SIZE } from '../src/utils/kawarp.js';
-import { parseEnhancedLrcWords } from '../src/utils/lyrics.js';
+import { parseEnhancedLrcWords, parseRichLines, groupWordTokens } from '../src/utils/lyrics.js';
 import { SpicyPlaybackClock, sweepEdges, gradientPosition, wipeStops, bloomLift } from '../src/utils/spicyBloom.js';
 
 test('pickMotionUrl selects square/tall variants with clean fallbacks', () => {
@@ -134,4 +134,49 @@ test('Spicy Bloom sweepEdges, wipeStops and bloomLift produce continuous pixel-a
   const lMid = bloomLift(250);
   assert.ok(lMid > 0.3 && lMid < 1);
   assert.ok(bloomLift(2000) > 0.99);
+});
+
+test('parseRichLines and groupWordTokens preserve syllable partOfWord grouping, opposite alignment, background vocals and breaks', () => {
+  const parsed = parseRichLines([
+    {
+      startMs: 1000,
+      endMs: 2500,
+      text: 'Bad romance',
+      opposite: true,
+      syllables: [
+        { text: 'Bad', startMs: 1000, endMs: 1500 },
+        { text: 'ro', startMs: 1500, endMs: 1900, partOfWord: true },
+        { text: 'mance', startMs: 1900, endMs: 2500 },
+      ],
+      background: [{
+        startMs: 2000,
+        endMs: 3200,
+        text: '(Ooh yeah)',
+        syllables: [
+          { text: '(Ooh', startMs: 2000, endMs: 2500 },
+          { text: 'yeah)', startMs: 2500, endMs: 3200 },
+        ],
+      }],
+    },
+    {
+      startMs: 8000,
+      endMs: 10000,
+      text: 'Next verse',
+    },
+  ], 30);
+
+  assert.equal(parsed.lines.length, 2);
+  assert.equal(parsed.lines[0].opposite, true);
+  assert.equal(parsed.lines[0].background[0].text, '(Ooh yeah)');
+  assert.equal(parsed.lines[0].background[0].wordTokens.filter(t => t.isWord).length, 2);
+  // Line end extends to background end (3200ms) + 400ms release before the >1.8s instrumental gap.
+  assert.equal(parsed.lines[0].endMs, 3600);
+
+  const groups = groupWordTokens(parsed.lines[0].wordTokens);
+  assert.equal(groups.length, 3);
+  assert.equal(groups[0].type, 'word');
+  assert.equal(groups[0].token.text, 'Bad');
+  assert.equal(groups[1].type, 'space');
+  assert.equal(groups[2].type, 'group');
+  assert.deepEqual(groups[2].tokens.map(t => t.text), ['ro', 'mance']);
 });

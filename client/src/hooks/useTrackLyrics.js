@@ -1,9 +1,10 @@
 import { useEffect, useState, useRef } from 'react';
-import { api, onTrackUpdated } from '../api.js';
-import { parseLrc, parseEnhancedLrcWords } from '../utils/lyrics.js';
+import { api, onTrackUpdated, onLyricsSettingsChanged } from '../api.js';
+import { parseLrc, parseEnhancedLrcWords, parseRichLines } from '../utils/lyrics.js';
 
 const cache = new Map();
 onTrackUpdated(id => { cache.delete(id); });
+onLyricsSettingsChanged(() => { cache.clear(); });
 
 // All player layouts use the same successful-result cache. Failed requests are
 // retried on reopening; aborted or late responses never replace another track.
@@ -15,6 +16,10 @@ export function useTrackLyrics(track, enabled) {
     request.current?.abort();
     setAttempt(value => value + 1);
   }), [track?.id]);
+  useEffect(() => onLyricsSettingsChanged(() => {
+    request.current?.abort();
+    setAttempt(value => value + 1);
+  }), []);
   const [result, setResult] = useState({ trackId: null, loading: true, data: null });
   useEffect(() => {
     if (!enabled || !track) return;
@@ -30,16 +35,26 @@ export function useTrackLyrics(track, enabled) {
       .then(response => {
         if (controller.signal.aborted) return;
         const text = typeof response.lyrics === 'string' ? response.lyrics : '';
-        const lines = response.synced ? parseLrc(text, track.duration) : [];
+        const rich = response.synced ? parseRichLines(response.richLines, track.duration) : null;
+        const lines = rich ? rich.lines : (response.synced ? parseLrc(text, track.duration) : []);
         const enhancedSource = typeof response.enhancedLyrics === 'string' && response.enhancedLyrics.trim()
           ? response.enhancedLyrics
           : text;
-        const wordLines = response.synced ? parseEnhancedLrcWords(enhancedSource, track.duration) : null;
+        const wordLines = rich
+          ? rich.wordLines
+          : (response.synced ? parseEnhancedLrcWords(enhancedSource, track.duration) : null);
         if (!(lines.length ? lines.some(line => line.text.trim()) : text.trim())) {
           setResult({ trackId: id, loading: false, data: { notFound: true } });
           return;
         }
-        const data = { synced: lines.length > 0, lines, wordLines, text: lines.length ? null : text, source: response.source || 'lrclib' };
+        const data = {
+          synced: lines.length > 0,
+          lines,
+          wordLines,
+          text: lines.length ? null : text,
+          source: response.source || 'lrclib',
+          attribution: response.attribution || null,
+        };
         if (cache.size >= 200) cache.delete(cache.keys().next().value);
         cache.set(id, data);
         setResult({ trackId: id, loading: false, data });

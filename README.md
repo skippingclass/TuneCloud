@@ -10,7 +10,7 @@ A self-hosted music server with a React web player, an OpenSubsonic-compatible A
 
 - **Your music, on your server.** Scan local folders, browse multi-disc albums and artists, search the library, and manage playlists and favorites.
 - **Web player & PWA.** Floating player, mobile now-playing view, editable queue, sleep timer, full-size cover viewer, themes (Midnight by default), and browser session restore. Installable as a PWA on desktop and mobile (streaming only; offline playback is not supported).
-- **Synchronized lyrics.** Line-level highlighting, auto-scroll, and click-to-seek from local `.lrc`/`.txt` files, embedded tags, [lrc.red](https://lrc.red), and [LRCLIB](https://lrclib.net).
+- **Synchronized lyrics.** Line-level and optional word/syllable-level bloom highlighting, auto-scroll, and click-to-seek from local `.lrc`/`.txt` files, embedded tags, [Spicy Lyrics API](https://developers.spicylyrics.org), [lrc.red](https://lrc.red), and [LRCLIB](https://lrclib.net).
 - **Subsonic / OpenSubsonic clients.** Direct audio streaming with HTTP range requests (original files, no transcoding), search, playlists, favorites, ratings, lyrics, scrobbling, and saved play queues.
 - **Last.fm scrobbling.** Per-user OAuth connection in **Settings → Last.fm**, persistent PostgreSQL delivery queue with automatic retries, configurable thresholds, track/artist rules, and first-artist selection.
 - **Incremental library scans.** Fast Rust-backed file discovery and fingerprinting, preserving track IDs, playlists, favorites, and play history across moves and temporary unmounts.
@@ -126,7 +126,7 @@ All options are documented in [`.env.example`](.env.example). A few notable sett
 - **Storage & tag editing:** Music is mounted read-only by default (`pgdata` and `covers_data` persist PostgreSQL and cached artwork). To enable tag editing, set `TAG_EDITING_ENABLED=true` and `MUSIC_MOUNT_MODE=rw` (or `readOnly: false` in Kubernetes) with write permissions for UID/GID `1000`.
 - **Reverse proxy & Subsonic:** Set `PUBLIC_URL` (e.g. `https://music.example.com`) so OpenSubsonic image URLs and Last.fm callbacks resolve to your public origin. Set a stable `SUBSONIC_ENCRYPTION_KEY` before rotating `JWT_SECRET` to preserve stored Subsonic credentials.
 - **Last.fm:** Create a [Last.fm API application](https://www.last.fm/api/account/create) with callback `PUBLIC_URL/settings` and set `PUBLIC_URL`, `LASTFM_API_KEY`, `LASTFM_API_SECRET`, and a 32+ character `LASTFM_ENCRYPTION_KEY` (HTTPS required outside localhost). Users then connect in **Settings → Last.fm**.
-- **Lyrics & artist portraits:** Set `LRC_RED_CONTACT_EMAIL` to enable [lrc.red](https://lrc.red) lookups before the LRCLIB fallback. Set `SPOTIFY_CLIENT_ID` and `SPOTIFY_CLIENT_SECRET` to use Spotify before the Deezer fallback for artist images.
+- **Lyrics & artist portraits:** Set `SPICY_LYRICS_API_KEY` to enable [Spicy Lyrics API](https://developers.spicylyrics.org) (community syllable syncs, Apple Music, and Spotify hierarchy) as the primary online lyrics provider. Set `LRC_RED_CONTACT_EMAIL` to enable [lrc.red](https://lrc.red) lookups before the LRCLIB fallback. Set `SPOTIFY_CLIENT_ID` and `SPOTIFY_CLIENT_SECRET` to use Spotify before the Deezer fallback for artist images.
 
 ## Architecture
 
@@ -137,7 +137,7 @@ Nginx serves the React SPA and proxies `/api/` and `/rest/` to Fastify. The serv
 | Web interface | React 18, Vite 7, Tailwind CSS 4, Lucide |
 | API & storage | Node.js 22+, Fastify 5, PostgreSQL 16 |
 | File discovery & hashing | Rust native helper (with JavaScript fallback) |
-| Integrations | Subsonic / OpenSubsonic, Last.fm, lrc.red, LRCLIB, Spotify / Deezer |
+| Integrations | Subsonic / OpenSubsonic, Last.fm, Spicy Lyrics API, lrc.red, LRCLIB, Spotify / Deezer |
 | Containers & deployment | Docker Compose, Nginx, Kubernetes (k3s), Helm, Argo CD |
 | Delivery & monitoring | GitHub Actions, GHCR, Prometheus, Grafana |
 

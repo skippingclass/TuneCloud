@@ -2,11 +2,13 @@ import './setup.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import React from 'react';
-import { DOMNode, createTestDOM, render, click, flushAsync } from './setup.js';
+import { DOMNode, createTestDOM, render, click, changeInput, flushAsync } from './setup.js';
 import { PlayerProvider, usePlayer } from '../src/context/PlayerContext.jsx';
 import { FavoritesProvider } from '../src/context/FavoritesContext.jsx';
+import { ThemeProvider } from '../src/context/ThemeContext.jsx';
 import { NowPlaying } from '../src/components/player/NowPlaying.jsx';
 import { LyricsModal } from '../src/components/player/LyricsModal.jsx';
+import { LyricsSourcesSettings } from '../src/components/common/LyricsSourcesSettings.jsx';
 import { setAuthToken } from '../src/api.js';
 
 DOMNode.prototype.scrollTo = function () { this.scrollCalls = (this.scrollCalls || 0) + 1; };
@@ -114,4 +116,185 @@ test('empty successful lyric responses show the compact empty state and retry pe
     assert.equal(content().className.includes('is-empty'), false);
     assert.ok(content().textContent.includes('Recovered lyrics'));
   } finally { await view.unmount(); }
+});
+
+test('lyrics modal renders conditional Spicy Lyrics attribution for community vs commercial sources', async () => {
+  globalThis.fetch = async url => {
+    if (!url.startsWith('/api/lyrics')) return response('');
+    const id = new URL(url, 'http://localhost').searchParams.get('id');
+    if (id === '6501') {
+      return {
+        ok: true,
+        status: 200,
+        json: async () => ({
+          synced: true,
+          type: 'syllable',
+          source: 'spicy_lyrics',
+          lyrics: '[00:01.00]Wake up, F1LTHY',
+          attribution: {
+            provider: 'spicy_lyrics',
+            songWriters: ['Jordan Carter'],
+            uploader: { id: '1', username: 'onoff', url: 'https://spicylyrics.org/uid/1' },
+            maker: { id: '2', username: 'Olaf', url: 'https://spicylyrics.org/uid/2' },
+          },
+          richLines: [{
+            startMs: 1000,
+            endMs: 2500,
+            text: 'Wake up, F1LTHY',
+            opposite: true,
+            syllables: [{ text: 'Wake', startMs: 1000, endMs: 1500 }, { text: 'up,', startMs: 1500, endMs: 2000 }, { text: 'F1LTHY', startMs: 2000, endMs: 2500 }],
+          }],
+        }),
+      };
+    }
+    return {
+      ok: true,
+      status: 200,
+      json: async () => ({
+        synced: true,
+        type: 'line',
+        source: 'spicy_lyrics',
+        lyrics: '[00:01.00]Commercial line',
+        attribution: { provider: 'apple_music' },
+      }),
+    };
+  };
+
+  const view = await harness();
+  try {
+    await React.act(async () => { view.player().playTrack(track(6501)); view.player().setIsLyricsOpen(true); });
+    await flushAsync();
+    assert.ok(view.container.find(el => el.tagName === 'A' && el.textContent === 'Spicy Lyrics'));
+    const makerLink = view.container.find(el => el.tagName === 'A' && el.textContent === 'Olaf');
+    const uploaderLink = view.container.find(el => el.tagName === 'A' && el.textContent === 'onoff');
+    assert.equal(makerLink.getAttribute('href'), 'https://spicylyrics.org/uid/2');
+    assert.equal(uploaderLink.getAttribute('href'), 'https://spicylyrics.org/uid/1');
+    assert.ok(view.container.textContent.includes('Written by Jordan Carter'));
+    const oppLine = view.container.find(el => el.className?.includes('is-opposite'));
+    assert.ok(oppLine);
+
+    await React.act(async () => { view.player().playTrack(track(6502)); });
+    await flushAsync();
+    assert.ok(view.container.textContent.includes('Lyrics via Apple Music'));
+    assert.equal(view.container.textContent.includes('Uploaded by'), false);
+    assert.equal(view.container.textContent.includes('Synced by'), false);
+  } finally { await view.unmount(); }
+});
+
+test('lyrics modal animates background vocals with syllable spans when word bloom is enabled', async () => {
+  createTestDOM();
+  localStorage.setItem('tunecloud-lyrics-glow', 'true');
+  setAuthToken('test-user');
+  let player;
+  function Probe() { player = usePlayer(); return null; }
+  globalThis.fetch = async url => {
+    if (!url.startsWith('/api/lyrics')) return response('');
+    return {
+      ok: true,
+      status: 200,
+      json: async () => ({
+        synced: true,
+        type: 'syllable',
+        source: 'spicy_lyrics',
+        lyrics: '[00:01.00]Main vocal',
+        attribution: { provider: 'spicy_lyrics', uploader: { id: '1', username: 'u1', url: 'https://spicylyrics.org/uid/1' } },
+        richLines: [{
+          startMs: 1000,
+          endMs: 3000,
+          text: 'Main vocal',
+          syllables: [{ text: 'Main', startMs: 1000, endMs: 1500 }, { text: 'vocal', startMs: 1500, endMs: 2200 }],
+          background: [{
+            startMs: 2000,
+            endMs: 3000,
+            text: '(Yeah yeah)',
+            syllables: [{ text: '(Yeah', startMs: 2000, endMs: 2500 }, { text: 'yeah)', startMs: 2500, endMs: 3000 }],
+          }],
+        }],
+      }),
+    };
+  };
+
+  const view = await render(
+    <ThemeProvider>
+      <FavoritesProvider>
+        <PlayerProvider><Probe /><LyricsModal /></PlayerProvider>
+      </FavoritesProvider>
+    </ThemeProvider>
+  );
+  try {
+    await React.act(async () => { player.playTrack(track(6601)); player.setIsLyricsOpen(true); });
+    await flushAsync();
+    const audio = player.audioRef.current;
+    await React.act(async () => { audio.currentTime = 2.3; audio.dispatchEvent({ type: 'timeupdate' }); });
+    const bgLine = view.container.find(el => el.className?.includes('lyrics-bg-line'));
+    assert.ok(bgLine);
+    assert.ok(bgLine.className.includes('has-bloom'));
+    const bgWords = view.container.findAll(el => el.className === 'lyrics-bg-word');
+    assert.equal(bgWords.length, 2);
+    assert.equal(bgWords[0].textContent, '(Yeah');
+    assert.equal(bgWords[1].textContent, 'yeah)');
+  } finally {
+    localStorage.removeItem('tunecloud-lyrics-glow');
+    await view.unmount();
+  }
+});
+
+test('LyricsSourcesSettings loads sources, reorders priority, disables embedded, and clears cache for admins', async () => {
+  createTestDOM();
+  setAuthToken('test-user');
+  let savedPayload = null;
+  let clearedCalls = 0;
+  let currentSources = [
+    { id: 'local', enabled: true, configured: true },
+    { id: 'embedded', enabled: true, configured: true },
+    { id: 'spicy_lyrics', enabled: true, configured: true },
+    { id: 'lrc.red', enabled: true, configured: false },
+    { id: 'lrclib', enabled: true, configured: true },
+  ];
+  globalThis.fetch = async (url, opts = {}) => {
+    if (url === '/api/lyrics/settings' && (!opts.method || opts.method === 'GET')) {
+      return { ok: true, status: 200, json: async () => ({ sources: currentSources, isDefault: true }) };
+    }
+    if (url === '/api/lyrics/settings' && opts.method === 'PUT') {
+      savedPayload = JSON.parse(opts.body);
+      currentSources = savedPayload.sources.map(s => ({ ...s, configured: s.id !== 'lrc.red' }));
+      return { ok: true, status: 200, json: async () => ({ sources: currentSources, isDefault: false }) };
+    }
+    if (url === '/api/lyrics/cache' && opts.method === 'DELETE') {
+      clearedCalls++;
+      return { ok: true, status: 200, json: async () => ({ cleared: 12 }) };
+    }
+    return response('');
+  };
+
+  const view = await render(<LyricsSourcesSettings user={{ id: 1, is_admin: true }} />);
+  try {
+    await flushAsync();
+    assert.ok(view.container.textContent.includes('Embedded tags'));
+    assert.ok(view.container.textContent.includes('Not configured'));
+
+    // Move Spicy Lyrics API up
+    const moveUpBtn = view.container.find(el => el.tagName === 'BUTTON' && el.getAttribute('aria-label') === 'Move Spicy Lyrics API up');
+    assert.ok(moveUpBtn);
+    await click(moveUpBtn);
+    await flushAsync();
+    assert.deepEqual(savedPayload.sources.map(s => s.id), ['local', 'spicy_lyrics', 'embedded', 'lrc.red', 'lrclib']);
+
+    // Disable Embedded tags
+    const embeddedToggleLabel = view.container.find(el => el.tagName === 'LABEL' && el.getAttribute('aria-label') === 'Enable Embedded tags');
+    const embeddedCheckbox = embeddedToggleLabel.find(el => el.tagName === 'INPUT');
+    await changeInput(embeddedCheckbox, '');
+    await flushAsync();
+    assert.equal(savedPayload.sources.find(s => s.id === 'embedded').enabled, false);
+
+    // Clear cache button (admin)
+    const clearBtn = view.container.find(el => el.tagName === 'BUTTON' && el.textContent.includes('Clear cached lyrics'));
+    assert.ok(clearBtn);
+    await click(clearBtn);
+    await flushAsync();
+    assert.equal(clearedCalls, 1);
+    assert.ok(view.container.textContent.includes('Cleared 12 cached tracks'));
+  } finally {
+    await view.unmount();
+  }
 });

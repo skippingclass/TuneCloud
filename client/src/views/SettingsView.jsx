@@ -1,6 +1,7 @@
 import { useLibraryScan } from '../hooks/useLibraryScan.js';
-import { Check, ChevronDown, Disc3, ExternalLink, Loader2, RefreshCw, RotateCcw } from 'lucide-react';
+import { Check, ChevronDown, ExternalLink, Loader2, RefreshCw, RotateCcw } from 'lucide-react';
 import { LastfmSettings } from '../components/common/LastfmSettings.jsx';
+import { LyricsSourcesSettings } from '../components/common/LyricsSourcesSettings.jsx';
 import { PwaSettings } from '../components/common/PwaSettings.jsx';
 import { APPEARANCE_DEFAULTS, useTheme } from '../context/ThemeContext.jsx';
 
@@ -54,38 +55,16 @@ export function SettingsView({ user, onScanComplete }) {
   return <div className="settings-page animate-fade-in">
     <header className="settings-page-heading"><h1>Settings</h1><p>Playback, appearance and your music library.</p></header>
     <div className="settings-layout">
-      <LastfmSettings />
+      <div className="settings-side">
+        <LastfmSettings />
+        <LyricsSourcesSettings user={user} />
+      </div>
       <div className="settings-side">
         <section className="settings-card" aria-labelledby="appearance-heading">
           <header className="settings-card-header">
             <div><h2 id="appearance-heading">Appearance</h2><p>Theme, artwork corners, background glow and lyrics.</p></div>
             <span className="settings-current-theme">{activeThemeObj?.name}</span>
           </header>
-
-          {/* Live visual preview */}
-          <div
-            className={`appearance-preview ${dynamicBackground ? 'is-dynamic' : ''} ${lyricsBlur ? 'has-blur' : ''} ${lyricsGlow ? 'has-glow' : ''}`}
-            style={{
-              '--preview-primary': activeThemeObj?.primary || '#ffffff',
-              '--preview-secondary': activeThemeObj?.secondary || '#a1a1aa',
-              '--preview-glow-opacity': Math.min(1, (bgIntensity / 100) * 0.65),
-              '--preview-flow-dur': `${Math.max(4, Math.round(14 / Math.max(0.2, bgSpeed)))}s`,
-            }}
-            aria-hidden="true"
-          >
-            <div className="appearance-preview-ambience"><i /><i /></div>
-            <div
-              className={`appearance-preview-art ${animatedCovers ? 'is-animated' : ''}`}
-              style={{ borderRadius: `${Math.round(coverRadius * 0.85)}px` }}
-            >
-              <Disc3 size={26} />
-            </div>
-            <div className="appearance-preview-lyrics">
-              <span className="is-past">No, baby, I can’t be your man</span>
-              <span className="is-active">Two RPs, I love medicine</span>
-              <span className="is-next">Baby, I don’t wanna see you dead</span>
-            </div>
-          </div>
 
           <div className="appearance-group">
             <h3 className="appearance-group-label">Color theme</h3>
@@ -195,8 +174,8 @@ export function SettingsView({ user, onScanComplete }) {
 
             <label className="settings-option">
               <span>
-                <span className="settings-option-title">Word-by-word bloom (lrc.red)</span>
-                <span className="settings-option-description">Smooth word sweep on tracks with word-timed lyrics (off by default).</span>
+                <span className="settings-option-title">Word-by-word bloom</span>
+                <span className="settings-option-description">Smooth syllable &amp; word sweep on tracks with word-timed lyrics (Spicy Lyrics, lrc.red).</span>
               </span>
               <span className="settings-switch">
                 <input type="checkbox" checked={lyricsGlow} onChange={e => setLyricsGlow(e.target.checked)} />
