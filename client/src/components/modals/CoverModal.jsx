@@ -81,9 +81,9 @@ export function CoverModal({ albumId, coverPath, title, artist, year, onClose })
               href={url}
               target="_blank"
               rel="noopener noreferrer"
-              download={`${title || 'album'}-cover.jpg`}
+              aria-label="Open full size"
               className="p-2 text-surface-300 hover:text-white glass-panel rounded-xl hover:bg-white/[0.08] transition-colors"
-              title="Open full size / Download"
+              title="Open full size"
             >
               <ExternalLink className="w-4 h-4" />
             </a>

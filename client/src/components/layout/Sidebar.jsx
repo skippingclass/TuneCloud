@@ -88,9 +88,14 @@ export function Sidebar({
         <div className="p-5 flex items-center justify-between border-b border-white/[0.06]">
           <button
             onClick={() => handleNav('home')}
-            className="text-left group focus:outline-none focus-visible:ring-2 focus-visible:ring-accent/50 rounded-lg p-1 -m-1"
+            className="sidebar-brand text-left group focus:outline-none focus-visible:ring-2 focus-visible:ring-accent/50 rounded-lg p-1 -m-1"
           >
-            <span className="text-lg font-bold tracking-tight text-white group-hover:text-accent transition-colors">
+            <span className="sidebar-brand-bars" aria-hidden="true">
+              <i />
+              <i />
+              <i />
+            </span>
+            <span className="sidebar-brand-name text-lg font-bold tracking-tight text-white group-hover:text-accent transition-colors">
               TuneCloud
             </span>
           </button>

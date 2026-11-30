@@ -6,6 +6,7 @@ import { createTestDOM, render, flushAsync, click } from './setup.js';
 import { groupTracksByDisc } from '../src/utils/discs.js';
 import { AlbumDetailView } from '../src/views/AlbumDetailView.jsx';
 import { CoverModal, computeCoverModalBoxStyle, resolveCoverModalUrl } from '../src/components/modals/CoverModal.jsx';
+import { APPEARANCE_DEFAULTS } from '../src/context/ThemeContext.jsx';
 import { PlayerProvider, usePlayer } from '../src/context/PlayerContext.jsx';
 import { FavoritesProvider } from '../src/context/FavoritesContext.jsx';
 import { setAuthToken } from '../src/api.js';
@@ -136,6 +137,11 @@ test('CoverModal scales 500x500 and 1000x1000 covers uniformly while preserving 
     const img = frame.find((el) => el.tagName === 'IMG');
     assert.ok(img);
     assert.ok(img.className.includes('w-full') && img.className.includes('h-full'));
+    const fullSizeLink = document.body.find((el) => el.tagName === 'A' && el.getAttribute('href') === '/api/cover/album_1.jpg');
+    assert.ok(fullSizeLink);
+    assert.equal(fullSizeLink.getAttribute('target'), '_blank');
+    assert.equal(fullSizeLink.getAttribute('download'), null);
+    assert.equal(APPEARANCE_DEFAULTS.lyricsGlow, true);
   } finally {
     await view.unmount();
   }

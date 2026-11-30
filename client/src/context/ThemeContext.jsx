@@ -18,7 +18,7 @@ export const APPEARANCE_DEFAULTS = {
   bgSpeed: 1.0,
   bgIntensity: 90,
   lyricsBlur: true,
-  lyricsGlow: false,
+  lyricsGlow: true,
 };
 
 const THEME_KEY = 'tunecloud-theme';

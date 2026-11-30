@@ -6,7 +6,6 @@ import { RangeControl } from './RangeControl.jsx';
 import { api } from '../../api.js';
 import { usePlayer } from '../../context/PlayerContext.jsx';
 import { useFavorites } from '../../context/FavoritesContext.jsx';
-import { CoverModal } from '../modals/CoverModal.jsx';
 import { ArtistLinks } from '../common/ArtistLinks.jsx';
 const time = sec => `${Math.floor(Math.max(0, sec || 0) / 60)}:${String(Math.floor(Math.max(0, sec || 0) % 60)).padStart(2, '0')}`;
 
@@ -15,7 +14,6 @@ export function Player({ onGoToAlbum, onGoToArtist, onAddToPlaylist }) {
     isLyricsOpen, setIsLyricsOpen, playerView, setPlayerView, isNowPlayingOpen, isQueueOpen, setIsQueueOpen, togglePlay, seek, next, prev, setVolume,
     toggleMute, toggleRepeat, toggleShuffle, clearQueue, hasNext, hasPrev } = usePlayer();
   const { isTrackStarred, toggleFavoriteTrack } = useFavorites();
-  const [showCover, setShowCover] = useState(false);
   const [volumeNode, setVolumeNode] = useState(null);
   useEffect(() => {
     if (!volumeNode) return;
@@ -40,6 +38,7 @@ export function Player({ onGoToAlbum, onGoToArtist, onAddToPlaylist }) {
   const openFullPlayer = view => { setPlayerView(view); setIsQueueOpen(false); setIsLyricsOpen(true); };
   const title = track.title || track.fileName || track.file_name;
   const starred = isTrackStarred(track.id);
+  const canOpenAlbum = Boolean(track.album_id || track.album);
   const goAlbum = () => onGoToAlbum?.({ id: track.album_id, title: track.album, artist: track.artist, cover_path: track.cover_path });
   const progress = duration > 0 ? Math.min(100, currentTime / duration * 100) : 0;
   return <>
@@ -55,9 +54,14 @@ export function Player({ onGoToAlbum, onGoToArtist, onAddToPlaylist }) {
     <NowPlaying onGoToAlbum={onGoToAlbum} onGoToArtist={onGoToArtist} />
     <section className="playback-bar" aria-label="Music player">
       <div className="playback-track">
-        <button className="playback-art" onClick={() => track.cover_path ? setShowCover(true) : setIsNowPlayingOpen(true)} aria-label="View cover">
+        <button
+          className="playback-art"
+          onClick={() => (canOpenAlbum ? goAlbum() : setIsNowPlayingOpen(true))}
+          aria-label={canOpenAlbum ? `Open album: ${track.album || title}` : 'Now playing'}
+          title={canOpenAlbum ? `Go to ${track.album || 'album'}` : 'Now playing'}
+        >
           {track.cover_path ? <img src={api.coverUrl(track.cover_path)} alt="" draggable="false" /> : <Disc size={23} />}
-          <span><Maximize2 size={16} /></span>
+          <span><Disc size={16} /></span>
         </button>
         <div className="playback-meta">
           <button className="playback-title" onClick={goAlbum} disabled={!track.album_id && !track.album} title={title}>{title}</button>
@@ -90,6 +94,5 @@ export function Player({ onGoToAlbum, onGoToArtist, onAddToPlaylist }) {
         <button className="player-icon playback-close" onClick={clearQueue} aria-label="Close player" title="Close player"><X size={16} /></button>
       </div>
     </section>
-    {showCover && track.cover_path && <CoverModal albumId={track.album_id} coverPath={track.cover_path} title={title} artist={track.artist} year={track.year} onClose={() => setShowCover(false)} />}
   </>;
 }
