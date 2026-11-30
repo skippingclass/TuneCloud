@@ -166,7 +166,18 @@ export const api = {
   artist: (id, opts) => fetchJson(`/artists/${id}`, opts),
   artistByName: (name, opts) => fetchJson(`/artists/by-name?name=${encodeURIComponent(name)}`, opts),
   search: (q, opts = {}) => fetchJson(`/search?q=${encodeURIComponent(q)}`, opts),
-  streamUrl: (id) => `${BASE}/stream/${id}`,
+  streamUrl: (id, params = null) => {
+    if (!params || typeof params !== 'object') return `${BASE}/stream/${id}`;
+    const qs = new URLSearchParams();
+    if (params.format) qs.set('format', String(params.format));
+    if (params.bitrate) qs.set('bitrate', String(params.bitrate));
+    if (params.t && Number(params.t) > 0) qs.set('t', Number(params.t).toFixed(2));
+    const suffix = qs.toString();
+    return suffix ? `${BASE}/stream/${id}?${suffix}` : `${BASE}/stream/${id}`;
+  },
+  streamCapabilities: (opts) => fetchJson('/stream/capabilities', opts),
+  streamCacheStats: (opts) => fetchJson('/stream/cache', opts),
+  clearStreamCache: () => fetchJson('/stream/cache', { method: 'DELETE' }),
   coverUrl: (path) => path ? (path.startsWith('/api/') ? path : `${BASE}${path}`) : null,
   albumMotionCover: (id, opts) => fetchJson(`/cover/album/${id}/motion`, opts),
   scan: ({ full = false, reextractCovers = false } = {}) =>

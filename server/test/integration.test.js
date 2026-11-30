@@ -539,14 +539,15 @@ test('PostgreSQL integration: session security, playlists, tags, scanner and pag
       assert.equal(queueRow.current_track_id, track.id);
       assert.equal(Number(queueRow.position_ms), 5000);
 
-      // 4. GET getOpenSubsonicExtensions omits transcodeOffset
+      // 4. GET getOpenSubsonicExtensions advertises transcodeOffset iff transcoding is enabled
+      const capsRes = await call('GET', '/api/stream/capabilities', owner);
       const extRes = await app.inject({
         method: 'GET',
         url: `/rest/getOpenSubsonicExtensions?u=owner&p=${password}&v=1.16.1&c=test&f=json`,
       });
       assert.equal(extRes.statusCode, 200);
       const extensions = extRes.json()['subsonic-response'].openSubsonicExtensions;
-      assert.equal(extensions.some(e => e.name === 'transcodeOffset'), false);
+      assert.equal(extensions.some(e => e.name === 'transcodeOffset'), Boolean(capsRes.json().enabled));
     });
     await t.test('listening history preserves repeated plays, pagination and user isolation', async () => {
       await query('DELETE FROM play_history WHERE user_id = $1 OR user_id = $2', [owner.id, other.id]);

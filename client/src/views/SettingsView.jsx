@@ -2,6 +2,7 @@ import { useLibraryScan } from '../hooks/useLibraryScan.js';
 import { Check, ChevronDown, ExternalLink, Loader2, RefreshCw, RotateCcw } from 'lucide-react';
 import { LastfmSettings } from '../components/common/LastfmSettings.jsx';
 import { LyricsSourcesSettings } from '../components/common/LyricsSourcesSettings.jsx';
+import { AudioQualitySettings } from '../components/common/AudioQualitySettings.jsx';
 import { PwaSettings } from '../components/common/PwaSettings.jsx';
 import { APPEARANCE_DEFAULTS, useTheme } from '../context/ThemeContext.jsx';
 
@@ -56,6 +57,7 @@ export function SettingsView({ user, onScanComplete }) {
     <header className="settings-page-heading"><h1>Settings</h1><p>Playback, appearance and your music library.</p></header>
     <div className="settings-layout">
       <div className="settings-side">
+        <AudioQualitySettings user={user} />
         <LastfmSettings />
         <LyricsSourcesSettings user={user} />
       </div>

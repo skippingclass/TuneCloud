@@ -24,7 +24,8 @@ import {
   artistSelectSql,
   IGNORED_ARTICLES_STR,
 } from '../subsonic/formatters.js';
-import { sendAudioFile } from '../streaming.js';
+import { sendAudioFile, sendTrackAudio } from '../streaming.js';
+import { isTranscodeEnabled } from '../transcode.js';
 import { resolveCoverFile, sendCoverFile } from '../cover.js';
 import { resolveArtistCover } from '../artist-cover.js';
 import { readEmbeddedLyrics } from '../lyrics.js';
@@ -407,6 +408,18 @@ export function mergeSubsonicParams(query, body) {
   return merged;
 }
 
+export function buildOpenSubsonicExtensions() {
+  const extensions = [
+    { name: 'formPost', versions: [1] },
+    { name: 'songLyrics', versions: [1] },
+    { name: 'topSongsByArtistId', versions: [1] },
+  ];
+  if (isTranscodeEnabled()) {
+    extensions.push({ name: 'transcodeOffset', versions: [1] });
+  }
+  return extensions;
+}
+
 export default async function subsonicRoutes(fastify) {
   if (!fastify.hasContentTypeParser('application/x-www-form-urlencoded')) {
     fastify.addContentTypeParser(
@@ -447,13 +460,7 @@ export default async function subsonicRoutes(fastify) {
   );
 
   endpoint('getOpenSubsonicExtensions', async (req, reply) =>
-    sendOk(reply, req, {
-      openSubsonicExtensions: [
-        { name: 'formPost', versions: [1] },
-        { name: 'songLyrics', versions: [1] },
-        { name: 'topSongsByArtistId', versions: [1] },
-      ],
-    })
+    sendOk(reply, req, { openSubsonicExtensions: buildOpenSubsonicExtensions() })
   );
 
   // ---- User management ----
@@ -1395,24 +1402,38 @@ export default async function subsonicRoutes(fastify) {
 
   // ---- Media retrieval ----
 
-  const streamHandler = async (req, reply, params) => {
+  const lookupStreamTrack = async (req, reply, params) => {
     const id = requireId(reply, req, params, 'Song');
-    if (id === null) return;
+    if (id === null) return null;
 
-    const { rows } = await query('SELECT file_path, format, missing_since FROM tracks WHERE id = $1', [id]);
+    const { rows } = await query(
+      'SELECT id, file_path, format, bitrate, duration, mtime, audio_hash, missing_since FROM tracks WHERE id = $1',
+      [id],
+    );
     if (!rows[0] || rows[0].missing_since || !rows[0].file_path) {
-      return notFound(reply, req, 'Song');
+      notFound(reply, req, 'Song');
+      return null;
     }
     try {
       await fs.promises.access(rows[0].file_path);
     } catch {
-      return notFound(reply, req, 'Song');
+      notFound(reply, req, 'Song');
+      return null;
     }
-    return sendAudioFile(req, reply, rows[0].file_path, rows[0].format);
+    return rows[0];
   };
 
-  endpoint('stream', streamHandler);
-  endpoint('download', streamHandler);
+  endpoint('stream', async (req, reply, params) => {
+    const track = await lookupStreamTrack(req, reply, params);
+    if (!track) return;
+    return sendTrackAudio(req, reply, track, params, { isSubsonic: true });
+  });
+
+  endpoint('download', async (req, reply, params) => {
+    const track = await lookupStreamTrack(req, reply, params);
+    if (!track) return;
+    return sendAudioFile(req, reply, track.file_path, track.format);
+  });
 
   endpoint('getCoverArt', async (req, reply, params) => {
     if (!params.id) return missing(reply, req, 'id');

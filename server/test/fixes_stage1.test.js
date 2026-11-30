@@ -332,24 +332,24 @@ test('Spotify/Deezer request timeouts: fetchWithTimeout aborts hung requests', a
   }
 });
 
-test('OpenSubsonic extensions list: does not declare transcodeOffset', async () => {
-  const Fastify = (await import('fastify')).default;
-  const app = Fastify();
-  const { default: pool } = await import('../src/db.js');
+test('OpenSubsonic extensions list: advertises transcodeOffset only when transcoding is enabled', async () => {
+  const { buildOpenSubsonicExtensions } = await import('../src/routes/subsonic.js');
+  const { initTranscoder, shutdownTranscoder } = await import('../src/transcode.js');
+  const prevEnabled = process.env.TRANSCODE_ENABLED;
   try {
-    const subsonicRoutes = (await import('../src/routes/subsonic.js')).default;
-    await subsonicRoutes(app);
-    const res = await app.inject({
-      method: 'GET',
-      url: '/rest/getOpenSubsonicExtensions?u=test&p=test&f=json',
-    });
-    const json = res.json();
-    const extensions = json?.['subsonic-response']?.openSubsonicExtensions || [];
-    const hasTranscodeOffset = extensions.some((e) => e.name === 'transcodeOffset');
-    assert.equal(hasTranscodeOffset, false, 'transcodeOffset must not be advertised in openSubsonicExtensions');
+    process.env.TRANSCODE_ENABLED = 'false';
+    await initTranscoder({ info() {}, warn() {}, error() {} });
+    const extsOff = buildOpenSubsonicExtensions();
+    assert.equal(extsOff.some((e) => e.name === 'transcodeOffset'), false, 'transcodeOffset must not be advertised when transcoding is disabled');
+
+    process.env.TRANSCODE_ENABLED = 'true';
+    const caps = await initTranscoder({ info() {}, warn() {}, error() {} });
+    const extsOn = buildOpenSubsonicExtensions();
+    assert.equal(extsOn.some((e) => e.name === 'transcodeOffset'), caps.enabled);
   } finally {
-    await app.close();
-    await pool.end();
+    if (prevEnabled === undefined) delete process.env.TRANSCODE_ENABLED;
+    else process.env.TRANSCODE_ENABLED = prevEnabled;
+    await shutdownTranscoder();
   }
 });
 

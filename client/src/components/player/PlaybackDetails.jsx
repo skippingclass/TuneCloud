@@ -28,10 +28,13 @@ export function PlaybackArtwork() {
 }
 
 export function PlaybackIdentity({ onGoToArtist, onGoToAlbum, onNavigate, showFavorite = true }) {
-  const { currentTrack: track } = usePlayer();
+  const { currentTrack: track, activeStreamProfile } = usePlayer();
   const { isTrackStarred, toggleFavoriteTrack } = useFavorites();
   if (!track) return null;
   const starred = isTrackStarred(track.id);
+  const qualityBadge = activeStreamProfile?.transcoded
+    ? `${(activeStreamProfile.sourceFormat || 'audio').toUpperCase()} → ${activeStreamProfile.format.toUpperCase()} ${activeStreamProfile.bitrate}k`
+    : null;
   return <div className="np-identity">
     <div className="np-title-row"><h2>{track.title || track.file_name || track.fileName}</h2>
       {showFavorite && <button className={`player-icon np-favorite ${starred ? 'is-active' : ''}`} onClick={() => toggleFavoriteTrack(track.id)}
@@ -42,6 +45,7 @@ export function PlaybackIdentity({ onGoToArtist, onGoToAlbum, onNavigate, showFa
     <div className="np-artist"><ArtistLinks artist={track.artist} primaryArtistId={track.artist_id} primaryArtistName={track.primary_artist} albumArtistName={track.album_artist || track.album_artist_credit} artists={track.metadata?.artists || track.artists}
       onGoToArtist={onGoToArtist} onBeforeNavigate={onNavigate} /></div>
     {track.album && <button className="np-album" onClick={() => { onGoToAlbum?.({ id: track.album_id, title: track.album, artist: track.artist, cover_path: track.cover_path }); onNavigate?.(); }}>{track.album}</button>}
+    {qualityBadge && <span className="np-quality-badge" title="On-the-fly transcoding active">{qualityBadge}</span>}
   </div>;
 }
 

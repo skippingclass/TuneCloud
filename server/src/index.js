@@ -14,6 +14,7 @@ import { fileURLToPath } from 'url';
 import 'dotenv/config';
 import { validateSecurityConfig, trustedProxies, safeRequestSerializer } from './security.js';
 import { closeNativeScanner } from './native-scanner.js';
+import { initTranscoder, shutdownTranscoder } from './transcode.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
@@ -100,6 +101,8 @@ export async function buildApp() {
 
   await app.register(fastifyMetrics, { endpoint: '/metrics' });
   setupCustomMetrics(app);
+  await initTranscoder(app.log);
+  app.addHook('onClose', async () => { await shutdownTranscoder(); });
 
   app.get('/api/health', async () => ({
     status: 'ok',

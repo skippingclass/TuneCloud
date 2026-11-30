@@ -170,6 +170,32 @@
 .lyrics-source-move .settings-icon-button { width: 28px; height: 28px; flex-basis: 28px; }
 .lyrics-sources-footer { display: flex; align-items: center; flex-wrap: wrap; gap: 10px 16px; margin-top: 14px; padding-top: 12px; border-top: 1px solid rgb(255 255 255 / .055); }
 .lyrics-sources-footer:empty { display: none; }
+.audio-quality-modes { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
+.audio-quality-preset {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 3px;
+  padding: 10px 12px;
+  border-radius: 11px;
+  border: 1px solid rgb(255 255 255 / .075);
+  background: rgb(255 255 255 / .02);
+  color: #c8c8d4;
+  text-align: left;
+  transition: background .16s, border-color .16s, color .16s;
+}
+.audio-quality-preset:hover { background: rgb(255 255 255 / .045); border-color: rgb(255 255 255 / .14); }
+.audio-quality-preset.is-selected {
+  border-color: rgb(var(--theme-primary-rgb) / .5);
+  background: rgb(var(--theme-primary-rgb) / .11);
+  color: #f4f4f8;
+}
+.audio-quality-preset-top { display: flex; align-items: center; justify-content: space-between; width: 100%; gap: 6px; font-size: 12px; }
+.audio-quality-preset-top svg { color: var(--theme-primary); flex-shrink: 0; }
+.audio-quality-preset small { font-size: 10.5px; color: #848494; }
+.audio-quality-preset.is-selected small { color: #b6b6c6; }
+.audio-quality-note { margin-top: 12px; color: #7e7e8c; font-size: 11px; line-height: 1.5; }
+.audio-quality-cache-stat { font-size: 11px; color: #8a8a98; margin-right: auto; font-variant-numeric: tabular-nums; }
 .settings-app-update { display: flex; align-items: flex-start; justify-content: space-between; flex-wrap: wrap; gap: 8px 16px; margin-top: 20px; padding-top: 17px; border-top: 1px solid rgb(255 255 255 / .065); }
 .settings-app-update p { color: #81818e; font-size: 11px; line-height: 1.6; max-width: 29ch; }
 .settings-admin-label { padding: 4px 7px; border-radius: 5px; border: 1px solid rgb(255 255 255 / .08); font-size: 10px; color: #898997; }

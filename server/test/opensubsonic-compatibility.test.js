@@ -309,6 +309,24 @@ test('OpenSubsonic sync, artwork, edition identity and complete tag metadata', {
       assert.ok(rageAlbums.albums.some((a) => a.id === d1.album_id));
       const searchByArtist = (await app.inject({ url: '/api/search?q=Che', headers })).json();
       assert.ok(searchByArtist.albums.some((a) => a.id === d1.album_id));
+
+      // OpenSubsonic on-the-fly transcoding on /rest/stream while /rest/download stays bit-perfect raw.
+      const caps = (await app.inject({ url: '/api/stream/capabilities', headers })).json();
+      const exts = (await sub('getOpenSubsonicExtensions')).openSubsonicExtensions;
+      if (caps.enabled) {
+        assert.ok(exts.some((e) => e.name === 'transcodeOffset'), 'expected transcodeOffset extension');
+        const opusRes = await request('stream', { id: String(d1.id), format: 'opus', maxBitRate: '128' });
+        assert.equal(opusRes.statusCode, 200);
+        assert.equal(opusRes.headers['content-type'], 'audio/ogg');
+        assert.equal(opusRes.headers['x-tunecloud-transcoded'], '1');
+        assert.equal(opusRes.rawPayload.subarray(0, 4).toString('ascii'), 'OggS');
+
+        const downloadRes = await request('download', { id: String(d1.id), format: 'opus', maxBitRate: '128' });
+        assert.equal(downloadRes.statusCode, 200);
+        assert.equal(downloadRes.headers['content-type'], 'audio/flac');
+        assert.equal(downloadRes.headers['x-tunecloud-transcoded'], undefined);
+        assert.equal(downloadRes.rawPayload.subarray(0, 4).toString('ascii'), 'fLaC');
+      }
     });
   } finally {
     delete process.env.ARTIST_IMAGE_LOOKUP;

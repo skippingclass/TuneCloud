@@ -7,6 +7,11 @@ import {
   readPlaybackSession,
   shuffleOrder,
 } from '../utils/playback.js';
+import {
+  readAudioQuality,
+  onAudioQualityChanged,
+  resolveTrackStreamProfile,
+} from '../utils/audioQuality.js';
 import { createLastfmTracker } from '../utils/lastfm.js';
 import { toast } from '../components/layout/Toast.jsx';
 
@@ -55,6 +60,16 @@ export function PlayerProvider({ children, userId = 'local' }) {
   });
   const [muted, setMuted] = useState(false);
   const [playbackKey, setPlaybackKey] = useState(0);
+  const [audioQuality, setAudioQuality] = useState(() => readAudioQuality());
+  const [streamCapabilities, setStreamCapabilities] = useState(null);
+  const [streamOffset, setStreamOffsetState] = useState(0);
+  const streamOffsetRef = useRef(0);
+  const resumeAfterSrcChangeRef = useRef(null);
+  const setStreamOffset = useCallback((value) => {
+    const clean = Number.isFinite(value) && value > 0 ? value : 0;
+    streamOffsetRef.current = clean;
+    setStreamOffsetState(clean);
+  }, []);
   const scrobbledRef = useRef(saved?.scrobbled || false);
   const lastfmRef = useRef(null);
   useEffect(() => {
@@ -173,6 +188,25 @@ export function PlayerProvider({ children, userId = 'local' }) {
   }, []);
 
   const currentTrack = queueIndex >= 0 && queueIndex < queue.length ? queue[queueIndex] : null;
+
+  const activeStreamProfile = useMemo(
+    () => resolveTrackStreamProfile(currentTrack, audioQuality, streamCapabilities),
+    [currentTrack, audioQuality, streamCapabilities],
+  );
+  const activeStreamProfileRef = useRef(activeStreamProfile);
+  activeStreamProfileRef.current = activeStreamProfile;
+
+  useEffect(() => {
+    const controller = new AbortController();
+    api.streamCapabilities({ signal: controller.signal })
+      .then((caps) => {
+        if (!controller.signal.aborted && caps && typeof caps === 'object') {
+          setStreamCapabilities(caps);
+        }
+      })
+      .catch(() => {});
+    return () => controller.abort();
+  }, [userId]);
 
   const queueOrder = useMemo(() => shuffle ? order : queue.map((_, index) => index), [shuffle, order, queue]);
 
@@ -308,11 +342,13 @@ export function PlayerProvider({ children, userId = 'local' }) {
     cancelOutgoingTail();
     restoringRef.current = false;
     pendingSeekRef.current = null;
+    resumeAfterSrcChangeRef.current = null;
+    setStreamOffset(0);
     resetListening();
     setCurrentTime(0);
     setQueueIndex(idx);
     setPlaybackKey((k) => k + 1);
-  }, [queue, cancelOutgoingTail, resetListening]);
+  }, [queue, cancelOutgoingTail, resetListening, setStreamOffset]);
 
   // True 0ms gapless deck swap: starts the preloaded standby deck at full 100% gain (no attack dip),
   // while letting an auto-ending outgoing deck finish its final ~35ms tail naturally to `ended`.
@@ -343,6 +379,8 @@ export function PlayerProvider({ children, userId = 'local' }) {
 
     restoringRef.current = false;
     pendingSeekRef.current = null;
+    resumeAfterSrcChangeRef.current = null;
+    setStreamOffset(0);
 
     const reqId = ++playRequestIdRef.current;
     try {
@@ -424,12 +462,14 @@ export function PlayerProvider({ children, userId = 'local' }) {
       cancelOutgoingTail();
       restoringRef.current = false;
       pendingSeekRef.current = null;
+      resumeAfterSrcChangeRef.current = null;
+      setStreamOffset(0);
       resetListening();
       setCurrentTime(0);
       setQueueIndex(idx);
       setPlaybackKey((k) => k + 1);
     }
-  }, [pickNext, queue, performGaplessSwap, cancelOutgoingTail, resetListening]);
+  }, [pickNext, queue, performGaplessSwap, cancelOutgoingTail, resetListening, setStreamOffset]);
 
   const prev = useCallback(() => {
     const idx = pickPrev();
@@ -437,28 +477,62 @@ export function PlayerProvider({ children, userId = 'local' }) {
       cancelOutgoingTail();
       restoringRef.current = false;
       pendingSeekRef.current = null;
+      resumeAfterSrcChangeRef.current = null;
+      setStreamOffset(0);
       resetListening();
       setCurrentTime(0);
       setQueueIndex(idx);
       setPlaybackKey((k) => k + 1);
     }
-  }, [pickPrev, cancelOutgoingTail, resetListening]);
+  }, [pickPrev, cancelOutgoingTail, resetListening, setStreamOffset]);
 
   const seek = useCallback((time) => {
     const el = audioRef.current;
     listeningRef.current.sample = null;
     const safeTime = Number.isFinite(time) ? Math.max(0, time) : 0;
-    if (el?.readyState === 0) {
-      pendingSeekRef.current = safeTime;
-      setCurrentTime(safeTime);
+    const trackDur = Number.isFinite(currentTrack?.duration) && currentTrack.duration > 0 ? currentTrack.duration : null;
+    const elDur = el && Number.isFinite(el.duration) && el.duration > 0 ? el.duration : null;
+    const maxDur = streamOffsetRef.current > 0 ? (trackDur ?? (elDur !== null ? streamOffsetRef.current + elDur : null)) : (elDur ?? trackDur);
+    const targetTime = maxDur !== null ? Math.min(safeTime, maxDur) : safeTime;
+
+    if (el?.readyState === 0 && !activeStreamProfileRef.current?.transcoded) {
+      pendingSeekRef.current = targetTime;
+      setCurrentTime(targetTime);
       return;
     }
+
     pendingSeekRef.current = null;
     if (el) {
-      const maxDur = Number.isFinite(el.duration) && el.duration > 0 ? el.duration : null;
-      const targetTime = maxDur !== null ? Math.min(safeTime, maxDur) : safeTime;
-      el.currentTime = targetTime;
-      setCurrentTime(targetTime);
+      const isTranscoded = Boolean(activeStreamProfileRef.current?.transcoded);
+      let canNativeSeek = !isTranscoded && streamOffsetRef.current === 0;
+      if (isTranscoded && streamOffsetRef.current === 0 && elDur !== null && el.seekable && el.seekable.length > 0) {
+        try {
+          const sStart = el.seekable.start(0);
+          const sEnd = el.seekable.end(el.seekable.length - 1);
+          if (targetTime >= sStart - 0.5 && targetTime <= sEnd + 0.5) {
+            canNativeSeek = true;
+          }
+        } catch {}
+      }
+
+      if (canNativeSeek) {
+        el.currentTime = targetTime;
+        setCurrentTime(targetTime);
+      } else if (isTranscoded) {
+        // Server-side timeOffset seek for uncached live transcoded pipes (or streams already offset).
+        const nextOffset = targetTime < 0.25 ? 0 : targetTime;
+        resumeAfterSrcChangeRef.current = !el.paused;
+        if (Math.abs(nextOffset - streamOffsetRef.current) < 0.01) {
+          try { el.currentTime = 0; } catch {}
+        } else {
+          setStreamOffset(nextOffset);
+        }
+        setCurrentTime(targetTime);
+      } else {
+        el.currentTime = targetTime;
+        setCurrentTime(targetTime);
+      }
+
       if (
         'mediaSession' in navigator &&
         'setPositionState' in navigator.mediaSession &&
@@ -473,14 +547,16 @@ export function PlayerProvider({ children, userId = 'local' }) {
         } catch {}
       }
     } else {
-      setCurrentTime(safeTime);
+      setCurrentTime(targetTime);
     }
-  }, []);
+  }, [currentTrack?.duration, setStreamOffset]);
 
   const clearQueue = useCallback(() => {
     cancelOutgoingTail();
     restoringRef.current = false;
     pendingSeekRef.current = null;
+    resumeAfterSrcChangeRef.current = null;
+    setStreamOffset(0);
     preloadedRef.current = { deck: 1 - activeDeckRef.current, trackId: null, queueIndex: -1 };
     setStandbyTrackId(null);
     setOrder([]);
@@ -530,12 +606,15 @@ export function PlayerProvider({ children, userId = 'local' }) {
     setAction('seekbackward', (details) => {
       const offset = details?.seekOffset || 10;
       const el = audioRef.current;
-      if (el) seek(Math.max(0, (el.currentTime || 0) - offset));
+      if (el) seek(Math.max(0, (streamOffsetRef.current || 0) + (el.currentTime || 0) - offset));
     });
     setAction('seekforward', (details) => {
       const offset = details?.seekOffset || 10;
       const el = audioRef.current;
-      if (el) seek(Math.min(Number.isFinite(el.duration) ? el.duration : 0, (el.currentTime || 0) + offset));
+      const maxDur = Number.isFinite(currentTrack?.duration) && currentTrack.duration > 0
+        ? currentTrack.duration
+        : (el && Number.isFinite(el.duration) ? el.duration : 0);
+      if (el) seek(Math.min(maxDur, (streamOffsetRef.current || 0) + (el.currentTime || 0) + offset));
     });
     setAction('stop', () => {
       clearQueue();
@@ -588,11 +667,13 @@ export function PlayerProvider({ children, userId = 'local' }) {
       }
 
       resetListening();
+      resumeAfterSrcChangeRef.current = null;
+      setStreamOffset(0);
       setCurrentTime(0);
       setDuration(Number.isFinite(activeTrack.duration) && activeTrack.duration > 0 ? activeTrack.duration : 0);
       setPlaybackKey((k) => k + 1);
     },
-    [queue, currentTrack, safePlay, cancelOutgoingTail, resetListening]
+    [queue, currentTrack, safePlay, cancelOutgoingTail, resetListening, setStreamOffset]
   );
 
   const togglePlay = useCallback(() => {
@@ -701,7 +782,7 @@ export function PlayerProvider({ children, userId = 'local' }) {
   const readLivePosition = useCallback(() => {
     const el = audioRef.current;
     if (el && (el.readyState || 0) > 0 && Number.isFinite(el.currentTime) && el.currentTime >= 0) {
-      return el.currentTime;
+      return (streamOffsetRef.current || 0) + el.currentTime;
     }
     return sessionRef.current?.currentTime || 0;
   }, []);
@@ -746,6 +827,29 @@ export function PlayerProvider({ children, userId = 'local' }) {
     return () => clearTimeout(timer);
   }, [sleepUntil, cancelOutgoingTail]);
 
+  // React cleanly when the user changes Audio Quality in Settings without losing playback position or scrobble progress.
+  useEffect(() => {
+    return onAudioQualityChanged((nextQuality) => {
+      const el = audioRef.current;
+      const wasPlaying = Boolean(el && !el.paused);
+      const pos = readLivePosition();
+      preloadedRef.current = { deck: 1 - activeDeckRef.current, trackId: null, queueIndex: -1 };
+      setStandbyTrackId(null);
+      if (currentTrack) {
+        const nextProfile = resolveTrackStreamProfile(currentTrack, nextQuality, streamCapabilities);
+        resumeAfterSrcChangeRef.current = wasPlaying;
+        if (nextProfile.transcoded) {
+          pendingSeekRef.current = null;
+          setStreamOffset(pos > 0.5 ? pos : 0);
+        } else {
+          setStreamOffset(0);
+          pendingSeekRef.current = pos > 0.5 ? pos : null;
+        }
+      }
+      setAudioQuality(nextQuality);
+    });
+  }, [currentTrack, streamCapabilities, readLivePosition, setStreamOffset]);
+
   // Preload the next queued track into the standby audio deck for 0ms gapless transitions.
   const nextQueueIndex = pickNext();
   const nextTrack = nextQueueIndex >= 0 ? queue[nextQueueIndex] : null;
@@ -757,20 +861,23 @@ export function PlayerProvider({ children, userId = 'local' }) {
       setStandbyTrackId((prev) => (prev !== null ? null : prev));
       return undefined;
     }
+    const nextNeedsTranscode = resolveTrackStreamProfile(nextTrack, audioQuality, streamCapabilities).transcoded;
+    // Avoid kicking off background FFmpeg transcodes while paused or during rapid track skipping.
+    if (nextNeedsTranscode && !isPlaying) return undefined;
     const loadStandby = () => {
       if (outgoingCleanupRef.current) return;
       preloadedRef.current = { deck: standbyIdx, trackId: nextTrack.id, queueIndex: nextQueueIndex };
       setStandbyTrackId(nextTrack.id);
     };
     const remaining = duration > 0 ? duration - currentTime : Infinity;
-    const delayMs = remaining <= 25 ? 0 : 1200;
+    const delayMs = remaining <= 25 ? 0 : (nextNeedsTranscode ? 3000 : 1200);
     if (delayMs === 0) {
       loadStandby();
       return undefined;
     }
     const timer = setTimeout(loadStandby, delayMs);
     return () => clearTimeout(timer);
-  }, [currentTrack?.id, nextTrack?.id, nextQueueIndex, activeDeck, repeat, sleepUntil, isPlaying]);
+  }, [currentTrack?.id, nextTrack?.id, nextQueueIndex, activeDeck, repeat, sleepUntil, isPlaying, audioQuality, streamCapabilities]);
 
   // Start playback and reset per-play state when active track or playbackKey changes
   useEffect(() => {
@@ -814,11 +921,18 @@ export function PlayerProvider({ children, userId = 'local' }) {
     if (!el) return;
 
     const getEffectiveDuration = () => {
-      if (Number.isFinite(el.duration) && el.duration > 0) return el.duration;
+      const offset = streamOffsetRef.current || 0;
+      if (offset === 0 && Number.isFinite(el.duration) && el.duration > 0) return el.duration;
       if (Number.isFinite(currentTrack?.duration) && currentTrack.duration > 0) {
         return currentTrack.duration;
       }
+      if (Number.isFinite(el.duration) && el.duration > 0) return offset + el.duration;
       return 0;
+    };
+
+    const getEffectivePosition = () => {
+      const raw = Number.isFinite(el.currentTime) && el.currentTime >= 0 ? el.currentTime : 0;
+      return (streamOffsetRef.current || 0) + raw;
     };
 
     const syncMediaSessionPosition = () => {
@@ -829,7 +943,7 @@ export function PlayerProvider({ children, userId = 'local' }) {
         effDur > 0
       ) {
         try {
-          const pos = Number.isFinite(el.currentTime) ? Math.max(0, Math.min(el.currentTime, effDur)) : 0;
+          const pos = Math.max(0, Math.min(getEffectivePosition(), effDur));
           navigator.mediaSession.setPositionState({
             duration: effDur,
             playbackRate: el.playbackRate || 1,
@@ -841,7 +955,7 @@ export function PlayerProvider({ children, userId = 'local' }) {
 
     const onTime = () => {
       if (pendingSeekRef.current !== null && el.readyState === 0) return;
-      const cur = Number.isFinite(el.currentTime) && el.currentTime >= 0 ? el.currentTime : 0;
+      const cur = getEffectivePosition();
       setCurrentTime(cur);
       const effDur = getEffectiveDuration();
       if (effDur > 0) {
@@ -884,9 +998,21 @@ export function PlayerProvider({ children, userId = 'local' }) {
     const onMeta = () => {
       const effDur = getEffectiveDuration();
       if (pendingSeekRef.current !== null && el.readyState !== 0 && effDur > 0) {
-        el.currentTime = Math.min(pendingSeekRef.current, effDur);
-        setCurrentTime(el.currentTime);
-        pendingSeekRef.current = null;
+        const target = Math.min(pendingSeekRef.current, effDur);
+        if (streamOffsetRef.current === 0) {
+          if (activeStreamProfileRef.current?.transcoded && (!Number.isFinite(el.duration) || el.seekable.length === 0)) {
+            resumeAfterSrcChangeRef.current = !el.paused;
+            pendingSeekRef.current = null;
+            setStreamOffset(target);
+            setCurrentTime(target);
+          } else {
+            el.currentTime = target;
+            setCurrentTime(el.currentTime);
+            pendingSeekRef.current = null;
+          }
+        } else {
+          pendingSeekRef.current = null;
+        }
       }
       setDuration(effDur);
       syncMediaSessionPosition();
@@ -919,7 +1045,7 @@ export function PlayerProvider({ children, userId = 'local' }) {
         && String(pre.trackId) === String(upcoming.id)
         && (standbyEl.readyState || 0) >= minReadyState;
       if (!ready) return null;
-      return { nextIdx, upcoming, effDur, remaining: effDur - el.currentTime };
+      return { nextIdx, upcoming, effDur, remaining: effDur - getEffectivePosition() };
     };
 
     let backgroundTimerId = null;
@@ -979,6 +1105,12 @@ export function PlayerProvider({ children, userId = 'local' }) {
         return;
       }
       if (repeat === 'one') {
+        if (streamOffsetRef.current > 0) {
+          resumeAfterSrcChangeRef.current = true;
+          setStreamOffset(0);
+          setCurrentTime(0);
+          return;
+        }
         try {
           el.currentTime = 0;
         } catch {}
@@ -1026,7 +1158,7 @@ export function PlayerProvider({ children, userId = 'local' }) {
       if (!el.paused && !el.ended) armBackgroundGaplessTimer();
     };
     const onPlay = () => {
-      listeningRef.current.sample = { position: el.currentTime || 0, wall: performance.now() };
+      listeningRef.current.sample = { position: getEffectivePosition(), wall: performance.now() };
       setIsPlaying(true);
       startBoundaryWatch();
       armBackgroundGaplessTimer();
@@ -1041,7 +1173,7 @@ export function PlayerProvider({ children, userId = 'local' }) {
     };
     const onPause = () => { stopBoundaryWatch(); onTime(); listeningRef.current.sample = null; setIsPlaying(false); };
     const onSeeking = () => { clearBackgroundTimer(); listeningRef.current.sample = null; };
-    const onSeeked = () => { listeningRef.current.sample = { position: el.currentTime || 0, wall: performance.now() }; if (!el.paused) armBackgroundGaplessTimer(); };
+    const onSeeked = () => { listeningRef.current.sample = { position: getEffectivePosition(), wall: performance.now() }; if (!el.paused) armBackgroundGaplessTimer(); };
     const onError = () => {
       stopBoundaryWatch();
       if (el.error?.code === 1 || !currentTrack) return;
@@ -1081,19 +1213,55 @@ export function PlayerProvider({ children, userId = 'local' }) {
       el.removeEventListener('pause', onPause);
       el.removeEventListener('error', onError);
     };
-  }, [currentTrack, activeDeck, queue, repeat, pickNext, safePlay, sleepUntil, performGaplessSwap, resetListening]);
+  }, [currentTrack, activeDeck, queue, repeat, pickNext, safePlay, sleepUntil, performGaplessSwap, resetListening, setStreamOffset]);
 
-  const deck0Src = activeDeck === 0
-    ? (currentTrack ? api.streamUrl(currentTrack.id) : undefined)
-    : (standbyTrackId ? api.streamUrl(standbyTrackId) : undefined);
-  const deck1Src = activeDeck === 1
-    ? (currentTrack ? api.streamUrl(currentTrack.id) : undefined)
-    : (standbyTrackId ? api.streamUrl(standbyTrackId) : undefined);
+  const standbyTrack = useMemo(
+    () => (standbyTrackId ? queue.find((t) => String(t.id) === String(standbyTrackId)) || null : null),
+    [standbyTrackId, queue],
+  );
+  const standbyStreamProfile = useMemo(
+    () => resolveTrackStreamProfile(standbyTrack, audioQuality, streamCapabilities),
+    [standbyTrack, audioQuality, streamCapabilities],
+  );
+
+  const activeDeckSrc = useMemo(() => {
+    if (!currentTrack) return undefined;
+    if (!activeStreamProfile.transcoded) return api.streamUrl(currentTrack.id);
+    return api.streamUrl(currentTrack.id, {
+      ...activeStreamProfile.params,
+      ...(streamOffset > 0 ? { t: streamOffset } : {}),
+    });
+  }, [currentTrack, activeStreamProfile, streamOffset]);
+
+  const standbyDeckSrc = useMemo(() => {
+    if (!standbyTrackId) return undefined;
+    if (!standbyStreamProfile.transcoded) return api.streamUrl(standbyTrackId);
+    return api.streamUrl(standbyTrackId, standbyStreamProfile.params);
+  }, [standbyTrackId, standbyStreamProfile]);
+
+  // Resume playback seamlessly after a server-side ?t= seek or mid-track audio quality change.
+  useEffect(() => {
+    const shouldResume = resumeAfterSrcChangeRef.current;
+    if (shouldResume === null) return;
+    resumeAfterSrcChangeRef.current = null;
+    const el = audioRef.current;
+    if (!el || !activeDeckSrc) return;
+    if (shouldResume) {
+      safePlay(el);
+    }
+  }, [activeDeckSrc, safePlay]);
+
+  const deck0Src = activeDeck === 0 ? activeDeckSrc : standbyDeckSrc;
+  const deck1Src = activeDeck === 1 ? activeDeckSrc : standbyDeckSrc;
 
   return (
     <PlayerContext.Provider
       value={{
         audioRef,
+        streamOffsetRef,
+        audioQuality,
+        streamCapabilities,
+        activeStreamProfile,
         currentTrack,
         queue,
         queueIndex,

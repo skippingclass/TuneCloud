@@ -1,7 +1,16 @@
 import fs from 'fs';
 import { Transform } from 'node:stream';
 import { isWithinRoot } from './paths.js';
-import { streamOpened, streamClosed } from './metrics.js';
+import { streamOpened, streamClosed, recordTranscodeRequest } from './metrics.js';
+import {
+  resolveTranscodePlan,
+  buildCacheKey,
+  lookupTranscodeCache,
+  ensureCachedTranscode,
+  createLiveTranscodeStream,
+  estimateTranscodedBytes,
+  getTranscodeCapabilities,
+} from './transcode.js';
 
 export const MIME_TYPES = {
   mp3: 'audio/mpeg',
@@ -160,20 +169,16 @@ export function parseRange(header, size) {
   return { start, end };
 }
 
-/**
- * Streams an audio file with HTTP Range support. Assumes the file exists.
- */
-export async function sendAudioFile(req, reply, filePath, format) {
-  let stat;
-  try {
-    const physical = await fs.promises.realpath(filePath);
-    const root = await fs.promises.realpath(process.env.MUSIC_DIR);
-    if (!isWithinRoot(root, physical)) return reply.status(403).send({ error: 'File outside music library' });
-    stat = await fs.promises.stat(physical);
-    if (!stat.isFile()) return reply.status(404).send({ error: 'Audio file not found' });
-    filePath = physical;
-  } catch { return reply.status(404).send({ error: 'Audio file not found' }); }
-  const fileSize = stat.size;
+async function resolveLibraryAudioFile(filePath) {
+  const physical = await fs.promises.realpath(filePath);
+  const root = await fs.promises.realpath(process.env.MUSIC_DIR);
+  if (!isWithinRoot(root, physical)) return { error: 403 };
+  const stat = await fs.promises.stat(physical);
+  if (!stat.isFile()) return { error: 404 };
+  return { physical, stat };
+}
+
+async function serveValidatedFile(req, reply, filePath, fileSize, format, extraHeaders = {}) {
   const contentType = contentTypeFor(format);
   const range = parseRange(req.headers.range, fileSize);
   const isHead = req.method === 'HEAD';
@@ -198,6 +203,7 @@ export async function sendAudioFile(req, reply, filePath, format) {
       'Content-Length': end - start + 1,
       'Content-Type': contentType,
       'Cache-Control': 'private, no-store',
+      ...extraHeaders,
     });
     if (isHead) {
       reply.raw.end();
@@ -212,10 +218,176 @@ export async function sendAudioFile(req, reply, filePath, format) {
     'Content-Type': contentType,
     'Cache-Control': 'private, no-store',
     'Accept-Ranges': 'bytes',
+    ...extraHeaders,
   });
   if (isHead) {
     reply.raw.end();
     return;
   }
   pipeWithTracking(createAudioReadStream(filePath, {}, patchOffsets), reply.raw);
+}
+
+/**
+ * Streams an audio file with HTTP Range support. Assumes the file exists.
+ */
+export async function sendAudioFile(req, reply, filePath, format) {
+  let resolved;
+  try {
+    resolved = await resolveLibraryAudioFile(filePath);
+  } catch {
+    return reply.status(404).send({ error: 'Audio file not found' });
+  }
+  if (resolved.error === 403) return reply.status(403).send({ error: 'File outside music library' });
+  if (resolved.error === 404) return reply.status(404).send({ error: 'Audio file not found' });
+
+  return serveValidatedFile(req, reply, resolved.physical, resolved.stat.size, format);
+}
+
+function isPrefixRangeProbe(rangeHeader) {
+  if (!rangeHeader || typeof rangeHeader !== 'string') return false;
+  // Safari/iOS sends Range: bytes=0-1 (or tiny prefix) before deciding if media is seekable.
+  return /^bytes=0-(?:[0-9]{1,4})$/.test(rangeHeader.trim());
+}
+
+/**
+ * Streams a track either bit-for-bit or transcoded on the fly when requested by the client.
+ * Uses hybrid strategy: serves cached files via HTTP 206 Range when present, otherwise streams
+ * FFmpeg stdout immediately while tee-ing to the ephemeral LRU disk cache.
+ */
+export async function sendTrackAudio(req, reply, track, rawParams = {}, opts = {}) {
+  let resolved;
+  try {
+    resolved = await resolveLibraryAudioFile(track.file_path);
+  } catch {
+    return reply.status(404).send({ error: 'Audio file not found' });
+  }
+  if (resolved.error === 403) return reply.status(403).send({ error: 'File outside music library' });
+  if (resolved.error === 404) return reply.status(404).send({ error: 'Audio file not found' });
+
+  const plan = resolveTranscodePlan(track, rawParams, opts);
+  if (!plan.transcode) {
+    if (plan.reason === 'smart_bypass') {
+      recordTranscodeRequest(track.format || 'raw', 'bypass');
+    }
+    return serveValidatedFile(req, reply, resolved.physical, resolved.stat.size, track.format);
+  }
+
+  const transcodeHeaders = {
+    'X-TuneCloud-Transcoded': '1',
+    'X-TuneCloud-Format': plan.profile.format,
+    'X-TuneCloud-Bitrate': String(plan.bitrate),
+  };
+
+  const cacheEnabled = getTranscodeCapabilities().cacheEnabled;
+  const cacheKey = plan.timeOffset === 0
+    ? buildCacheKey(track, resolved.physical, resolved.stat, plan)
+    : null;
+
+  // 1. Cache HIT (only for t = 0 requests) -> full HTTP 206 Range with exact Content-Length!
+  if (cacheKey && cacheEnabled) {
+    const cachedPath = await lookupTranscodeCache(cacheKey, plan.profile);
+    if (cachedPath) {
+      try {
+        const cachedStat = await fs.promises.stat(cachedPath);
+        if (cachedStat.isFile() && cachedStat.size > 0) {
+          recordTranscodeRequest(plan.profile.format, 'cache_hit');
+          return serveValidatedFile(req, reply, cachedPath, cachedStat.size, plan.profile.format, {
+            ...transcodeHeaders,
+            'X-TuneCloud-Cache': 'hit',
+          });
+        }
+      } catch {
+        // Evicted concurrently; fall through to transcode.
+      }
+    }
+  }
+
+  const isHead = req.method === 'HEAD';
+  if (isHead) {
+    const est = estimateTranscodedBytes(track.duration, plan.bitrate, plan.timeOffset);
+    reply.hijack();
+    reply.raw.writeHead(200, {
+      'Content-Type': plan.profile.contentType,
+      'Cache-Control': 'private, no-store',
+      'Accept-Ranges': 'none',
+      ...(est ? { 'Content-Length': est } : {}),
+      ...transcodeHeaders,
+    });
+    reply.raw.end();
+    return;
+  }
+
+  const controller = new AbortController();
+  const onDisconnect = () => controller.abort();
+  req.raw.on('close', onDisconnect);
+  reply.raw.on('close', onDisconnect);
+
+  // 2. Safari/iOS prefix range probe (e.g. Range: bytes=0-1) on a cacheable track:
+  // wait for single-flight transcode to finish into /tmp so we can return a real 206 Partial Content.
+  if (cacheKey && cacheEnabled && isPrefixRangeProbe(req.headers.range)) {
+    try {
+      const cachedPath = await ensureCachedTranscode(resolved.physical, cacheKey, plan, controller.signal);
+      req.raw.off('close', onDisconnect);
+      reply.raw.off('close', onDisconnect);
+      if (controller.signal.aborted) return;
+      if (cachedPath) {
+        const cachedStat = await fs.promises.stat(cachedPath);
+        if (cachedStat.isFile() && cachedStat.size > 0) {
+          recordTranscodeRequest(plan.profile.format, 'cache_hit');
+          return serveValidatedFile(req, reply, cachedPath, cachedStat.size, plan.profile.format, {
+            ...transcodeHeaders,
+            'X-TuneCloud-Cache': 'hit',
+          });
+        }
+      }
+    } catch {
+      req.raw.off('close', onDisconnect);
+      reply.raw.off('close', onDisconnect);
+      if (controller.signal.aborted) return;
+    }
+  }
+
+  // 3. Live on-the-fly transcode pipe (simultaneously tee-ing to cache when cacheKey && cacheEnabled).
+  let live;
+  try {
+    live = await createLiveTranscodeStream(resolved.physical, plan, {
+      cacheKey: cacheEnabled ? cacheKey : null,
+      signal: controller.signal,
+    });
+  } catch (err) {
+    req.raw.off('close', onDisconnect);
+    reply.raw.off('close', onDisconnect);
+    if (controller.signal.aborted) return;
+    req.log?.error({ err: err?.message }, 'Transcode failed to start');
+    return reply.status(503).send({ error: 'Transcoding unavailable' });
+  }
+
+  recordTranscodeRequest(plan.profile.format, 'live');
+
+  const responseHeaders = {
+    'Content-Type': plan.profile.contentType,
+    'Cache-Control': 'private, no-store',
+    'Accept-Ranges': 'none',
+    ...transcodeHeaders,
+    'X-TuneCloud-Cache': cacheKey && cacheEnabled ? 'miss' : 'bypass',
+  };
+
+  if (plan.estimateContentLength) {
+    // Do not set an inexact HTTP Content-Length on a chunked live pipe (VBR size mismatch breaks HTTP/1.1).
+    const est = estimateTranscodedBytes(track.duration, plan.bitrate, plan.timeOffset);
+    if (est) responseHeaders['X-Estimated-Content-Length'] = String(est);
+  }
+
+  reply.hijack();
+  reply.raw.writeHead(200, responseHeaders);
+
+  const cleanupListeners = () => {
+    req.raw.off('close', onDisconnect);
+    reply.raw.off('close', onDisconnect);
+  };
+  reply.raw.once('finish', cleanupListeners);
+  reply.raw.once('close', cleanupListeners);
+  reply.raw.once('error', cleanupListeners);
+
+  pipeWithTracking(live.stream, reply.raw);
 }

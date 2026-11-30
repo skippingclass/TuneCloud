@@ -90,7 +90,7 @@ function bgPresence(startMs, endMs, t) {
 }
 
 export function LyricsContent({ enabled = true, compact = false, result = null, showSource = true }) {
-  const { currentTrack, currentTime, duration, isPlaying, audioRef, seek } = usePlayer();
+  const { currentTrack, currentTime, duration, isPlaying, audioRef, streamOffsetRef, seek } = usePlayer();
   const themeCtx = useOptionalTheme();
   const lyricsBlur = !compact && (themeCtx ? themeCtx.lyricsBlur : true);
   const lyricsGlow = !compact && (themeCtx ? themeCtx.lyricsGlow : false);
@@ -181,7 +181,7 @@ export function LyricsContent({ enabled = true, compact = false, result = null, 
 
     const applyFrame = (nowMs) => {
       const audio = audioRef?.current;
-      const measuredMs = (audio ? audio.currentTime : currentTime) * 1000;
+      const measuredMs = (audio ? (streamOffsetRef?.current || 0) + audio.currentTime : currentTime) * 1000;
       const speed = audio?.playbackRate || 1;
       const durMs = ((audio?.duration && Number.isFinite(audio.duration) ? audio.duration : duration) || 0) * 1000;
       const smoothMs = clockRef.current.positionMs(measuredMs, isPlaying, speed, nowMs, durMs);

@@ -28,6 +28,9 @@ const metrics = {
   streamActive: null,
   streamRequests: null,
   streamBytes: null,
+  transcodeActive: null,
+  transcodeRequests: null,
+  transcodeCacheBytes: null,
 };
 
 export function setupCustomMetrics(fastify) {
@@ -58,6 +61,14 @@ export function setupCustomMetrics(fastify) {
   metrics.streamActive = gauge('tunecloud_stream_active_connections', 'Currently active streaming connections');
   metrics.streamRequests = new Counter({ name: 'tunecloud_stream_requests_total', help: 'Total number of streaming requests served' });
   metrics.streamBytes = new Counter({ name: 'tunecloud_stream_bytes_total', help: 'Total number of bytes streamed to clients' });
+
+  metrics.transcodeActive = gauge('tunecloud_transcode_active_jobs', 'Currently active FFmpeg transcode jobs');
+  metrics.transcodeRequests = new Counter({
+    name: 'tunecloud_transcode_requests_total',
+    help: 'Total number of transcode requests by format and outcome',
+    labelNames: ['format', 'result'],
+  });
+  metrics.transcodeCacheBytes = gauge('tunecloud_transcode_cache_bytes', 'Current disk size of ephemeral transcode cache in bytes');
 
   refreshLibraryStats();
   const timer = setInterval(refreshLibraryStats, LIBRARY_REFRESH_MS);
@@ -110,4 +121,22 @@ export function streamOpened() {
 export function streamClosed(bytes) {
   metrics.streamActive?.dec();
   if (bytes > 0) metrics.streamBytes?.inc(bytes);
+}
+
+export function transcodeOpened() {
+  metrics.transcodeActive?.inc();
+}
+
+export function transcodeClosed() {
+  metrics.transcodeActive?.dec();
+}
+
+export function recordTranscodeRequest(format, result) {
+  if (!metrics.transcodeRequests) return;
+  metrics.transcodeRequests.labels(String(format || 'unknown'), String(result || 'unknown')).inc();
+}
+
+export function setTranscodeCacheBytes(bytes) {
+  if (!metrics.transcodeCacheBytes) return;
+  metrics.transcodeCacheBytes.set(Math.max(0, Number(bytes) || 0));
 }

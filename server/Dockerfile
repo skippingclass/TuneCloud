@@ -19,7 +19,7 @@ ENV NODE_ENV=production \
     RUST_SCANNER_BIN=/app/bin/tunecloud-scanner \
     RUST_SCANNER_WORKERS=4
 
-RUN apk add --no-cache tini && mkdir -p /app/covers && chown -R node:node /app
+RUN apk add --no-cache tini ffmpeg && mkdir -p /app/covers && chown -R node:node /app
 
 USER node
 
