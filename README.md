@@ -9,8 +9,8 @@ A self-hosted music server with a React web player, an OpenSubsonic-compatible A
 ## Features
 
 - **Your music, on your server.** Scan local folders, browse multi-disc albums and artists, search the library, and manage playlists and favorites.
-- **Web player & PWA.** Floating player, mobile now-playing view, editable queue, sleep timer, full-size cover viewer, themes (Midnight by default), and browser session restore. Installable as a PWA on desktop and mobile (streaming only; offline playback is not supported).
-- **Synchronized lyrics.** Line-level and optional word/syllable-level bloom highlighting, auto-scroll, and click-to-seek from local `.lrc`/`.txt` files, embedded tags, [Spicy Lyrics API](https://developers.spicylyrics.org), [lrc.red](https://lrc.red), and [LRCLIB](https://lrclib.net).
+- **Web player & PWA.** Floating player, mobile now-playing view, dual-deck Web Audio gapless transitions, Apple Music animated covers, Kawarp liquid artwork ambience, editable queue, sleep timer, full-size cover viewer, themes (Midnight by default), punctuation-insensitive search, and exact-position session restore. Installable as a PWA on desktop and mobile (streaming only; offline playback is not supported).
+- **Synchronized lyrics.** Line-level and syllable-level bloom highlighting, animated background vocals, interlude waiting dots, auto-scroll, click-to-seek, and per-user source priority/toggles across local `.lrc`/`.txt` files, embedded tags, [Spicy Lyrics API](https://developers.spicylyrics.org), [lrc.red](https://lrc.red), and [LRCLIB](https://lrclib.net).
 - **Subsonic / OpenSubsonic clients.** Direct audio streaming with HTTP range requests (original files, no transcoding), search, playlists, favorites, ratings, lyrics, scrobbling, and saved play queues.
 - **Last.fm scrobbling.** Per-user OAuth connection in **Settings → Last.fm**, persistent PostgreSQL delivery queue with automatic retries, configurable thresholds, track/artist rules, and first-artist selection.
 - **Incremental library scans.** Fast Rust-backed file discovery and fingerprinting, preserving track IDs, playlists, favorites, and play history across moves and temporary unmounts.
@@ -74,7 +74,7 @@ Desktop screenshots are captured at 1920 × 1080; mobile at 390 × 844. Select a
 
 [MP4](pictures/home_demo.mp4) · [WebM](pictures/home_demo.webm)
 
-**Synchronized lyrics, animated artwork & flowing ambience** — bleood — “bite yoh neck”, with Apple Music motion artwork, liquid artwork ambience, and smooth line-by-line scrolling.
+**Synchronized lyrics, animated artwork & flowing ambience** — bleood — “peeley”, powered by Spicy Lyrics syllable sync with animated background vocals, Apple Music motion artwork, and liquid artwork ambience.
 
 ![Synchronized lyrics demo](pictures/lyrics_demo.gif)
 
@@ -102,7 +102,7 @@ Edit `.env` before starting:
 | --- | --- |
 | `MUSIC_DIR` | Absolute path to your music folder |
 | `POSTGRES_PASSWORD` | A unique database password |
-| `JWT_SECRET` | A random secret of at least 32 characters (`openssl rand -hex 32`) |
+| `JWT_SECRET` | Optional — auto-generated and saved in PostgreSQL on first boot if omitted, or set your own 32+ char secret (`openssl rand -hex 32`) |
 | `ADMIN_PASSWORD` | Initial administrator password (12–72 UTF-8 bytes) |
 | `APP_PORT` | Public HTTP port (default `80`) |
 | `COOKIE_SECURE` | `true` behind HTTPS; `false` for local HTTP |
