@@ -226,3 +226,72 @@ test('100 percent threshold includes the final ended progress with clock precisi
     await flushAsync(); assert.equal(client.sent.length, 1); assert.equal(client.sent[0].listenedSeconds, 300);
   } finally { await view.unmount(); Object.assign(api, originals); Object.defineProperty(globalThis, 'performance', { configurable: true, value: originalPerformance }); }
 });
+test('BYOK settings allow saving and removing a personal Last.fm API key when server has none', async () => {
+  const originals = {
+    lastfm: api.lastfm,
+    lastfmQueue: api.lastfmQueue,
+    lastfmRules: api.lastfmRules,
+    lastfmSaveCredentials: api.lastfmSaveCredentials,
+    lastfmDeleteCredentials: api.lastfmDeleteCredentials,
+  };
+  let savedPayload = null;
+  let hasCustomKey = false;
+  api.lastfm = async () => ({
+    configured: hasCustomKey,
+    serverConfigured: false,
+    hasCustomKey,
+    customKeyHint: hasCustomKey ? 'abcd' : null,
+    canConfigureCustomKey: true,
+    connected: false,
+    username: null,
+    connectionId: null,
+    needsReauth: false,
+    settings,
+    counts: {},
+  });
+  api.lastfmQueue = async () => ({ items: [] });
+  api.lastfmRules = async () => ({ tracks: [], artists: [] });
+  api.lastfmSaveCredentials = async payload => {
+    savedPayload = payload;
+    hasCustomKey = true;
+    return { success: true, customKeyHint: 'abcd' };
+  };
+  api.lastfmDeleteCredentials = async () => {
+    hasCustomKey = false;
+    return { success: true };
+  };
+
+  const view = await render(<LastfmSettings />);
+  try {
+    await flushAsync();
+    const connectBefore = view.container.find(n => n.tagName === 'BUTTON' && n.textContent.includes('Connect Last.fm'));
+    assert.equal(connectBefore.disabled, true);
+
+    const keyInput = view.container.find(n => n.tagName === 'INPUT' && n.getAttribute('aria-label') === 'Last.fm API Key');
+    const secInput = view.container.find(n => n.tagName === 'INPUT' && n.getAttribute('aria-label') === 'Last.fm Shared Secret');
+    await changeInput(keyInput, '1234567890abcdef1234567890aaabcd');
+    await changeInput(secInput, 'fedcba0987654321fedcba0987654321');
+    const { submitForm } = await import('./setup.js');
+    await submitForm(view.container.find(n => n.tagName === 'FORM'));
+    await flushAsync();
+
+    assert.deepEqual(savedPayload, {
+      apiKey: '1234567890abcdef1234567890aaabcd',
+      apiSecret: 'fedcba0987654321fedcba0987654321',
+    });
+    assert.match(view.container.textContent, /Personal API key/);
+    assert.match(view.container.textContent, /abcd/);
+    const connectAfter = view.container.find(n => n.tagName === 'BUTTON' && n.textContent.includes('Connect Last.fm'));
+    assert.equal(connectAfter.disabled, false);
+
+    const removeBtn = view.container.find(n => n.tagName === 'BUTTON' && n.textContent.trim() === 'Remove');
+    await click(removeBtn);
+    await flushAsync();
+    assert.equal(hasCustomKey, false);
+    const connectAfterRemove = view.container.find(n => n.tagName === 'BUTTON' && n.textContent.includes('Connect Last.fm'));
+    assert.equal(connectAfterRemove.disabled, true);
+  } finally {
+    await view.unmount();
+    Object.assign(api, originals);
+  }
+});

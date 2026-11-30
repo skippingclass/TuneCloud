@@ -1,7 +1,20 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import crypto from 'node:crypto';
-import { signature, encryptSession, decryptSession, eligible, DEFAULT_SETTINGS, metadataPayload, lastfmRequest, LastfmError, batchParams, configured } from '../src/services/lastfm.js';
+import {
+  signature,
+  encryptSession,
+  decryptSession,
+  eligible,
+  DEFAULT_SETTINGS,
+  metadataPayload,
+  lastfmRequest,
+  LastfmError,
+  batchParams,
+  configured,
+  resolveCallbackBaseUrl,
+  resolveUserCredentials,
+} from '../src/services/lastfm.js';
 
 test('Last.fm signatures use ASCII ordering, UTF-8 and exclude response parameters', () => {
   const params = { 'artist[1]': 'Б', 'artist[10]': '曲', 'artist[0]': 'A', format: 'json', callback: 'x', api_sig: 'old' };
@@ -66,4 +79,48 @@ test('configuration requires stable encryption and an explicit safe public URL',
     process.env.PUBLIC_URL = url; assert.equal(configured(), false);
   }
   for (const url of ['https://music.example.com', 'http://localhost:5173']) { process.env.PUBLIC_URL = url; assert.equal(configured(), true); }
+});
+test('BYOK credentials sign requests with user key/secret, resolve fallback safely, and validate callback origin', async () => {
+  process.env.LASTFM_ENCRYPTION_KEY = 'a'.repeat(64);
+  process.env.LASTFM_API_KEY = 'server-key-00000000';
+  process.env.LASTFM_API_SECRET = 'server-sec-00000000';
+
+  const userKey = 'user-api-key-12345678';
+  const userSecret = 'user-api-sec-87654321';
+  const fakeDb = {
+    async query(_sql, [userId]) {
+      if (userId === 1) {
+        return {
+          rows: [{
+            api_key_encrypted: encryptSession(userKey),
+            api_secret_encrypted: encryptSession(userSecret),
+            api_key_hint: '5678',
+          }],
+        };
+      }
+      return { rows: [] };
+    },
+  };
+
+  const resolvedUser = await resolveUserCredentials(fakeDb, 1);
+  assert.equal(resolvedUser.source, 'user');
+  assert.equal(resolvedUser.apiKey, userKey);
+  assert.equal(resolvedUser.apiSecret, userSecret);
+  assert.equal(resolvedUser.hint, '5678');
+
+  const resolvedServer = await resolveUserCredentials(fakeDb, 2);
+  assert.equal(resolvedServer.source, 'server');
+  assert.equal(resolvedServer.apiKey, 'server-key-00000000');
+
+  await lastfmRequest('track.updateNowPlaying', { artist: 'A', track: 'B' }, 'user-sk', async (_url, opts) => {
+    const params = Object.fromEntries(opts.body);
+    assert.equal(params.api_key, userKey);
+    assert.equal(params.api_sig, signature(params, userSecret));
+    return { ok: true, status: 200, json: async () => ({}) };
+  }, resolvedUser);
+
+  delete process.env.PUBLIC_URL;
+  assert.equal(resolveCallbackBaseUrl({ headers: { origin: 'https://tune.example.com' } }), 'https://tune.example.com');
+  assert.equal(resolveCallbackBaseUrl({ headers: { host: 'localhost:3000' }, protocol: 'http' }), 'http://localhost:3000');
+  assert.equal(resolveCallbackBaseUrl({ headers: { origin: 'http://insecure.example.com' } }), null);
 });

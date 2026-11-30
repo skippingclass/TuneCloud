@@ -42,6 +42,26 @@
 .lastfm-account-menu button { display: block; width: 100%; text-align: left; font-size: 12px; padding: 10px; color: #d4d4dc; border-radius: 6px; }
 .lastfm-account-menu button:hover { background: #ffffff09; }
 .lastfm-account-menu p { padding: 8px 10px 4px; font-size: 10px; line-height: 1.6; color: #858590; }
+.lastfm-credentials { margin-top: 14px; padding: 14px 16px; border: 1px solid rgb(255 255 255 / .065); border-radius: 14px; background: rgb(255 255 255 / .02); }
+.lastfm-credentials-bar { margin-bottom: 14px; padding: 12px 14px; }
+.lastfm-credentials-summary { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; }
+.lastfm-credentials-badge { display: inline-flex; align-items: center; gap: 8px; font-size: 12px; color: #d8d8e2; }
+.lastfm-credentials-badge.is-muted { color: #9696a3; }
+.lastfm-credentials-badge code { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 11px; color: #a7a8b5; background: rgb(255 255 255 / .05); padding: 2px 6px; border-radius: 6px; }
+.lastfm-credentials-inline-actions { display: inline-flex; align-items: center; gap: 14px; }
+.lastfm-credentials-form { display: flex; flex-direction: column; gap: 12px; }
+.lastfm-credentials-bar .lastfm-credentials-form { margin-top: 14px; padding-top: 14px; border-top: 1px solid rgb(255 255 255 / .06); }
+.lastfm-credentials-copy strong { display: inline-flex; align-items: center; gap: 7px; font-size: 12px; font-weight: 500; color: #eeeef1; }
+.lastfm-credentials-copy p { margin-top: 5px; font-size: 11px; line-height: 1.55; color: #9293a0; }
+.lastfm-credentials-copy a { display: inline-flex; align-items: center; gap: 4px; color: var(--theme-primary); }
+.lastfm-credentials-copy a:hover { text-decoration: underline; }
+.lastfm-credentials-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
+.lastfm-field { display: flex; flex-direction: column; gap: 6px; }
+.lastfm-field > span { font-size: 11px; color: #b6b7c3; }
+.lastfm-field input { height: 38px; padding: 0 11px; border-radius: 10px; border: 1px solid rgb(255 255 255 / .1); background: rgb(255 255 255 / .03); color: #eeeef1; font-size: 12px; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; outline: none; transition: border-color .15s, background .15s; }
+.lastfm-field input:focus { border-color: color-mix(in srgb, var(--theme-primary) 55%, rgb(255 255 255 / .2)); background: rgb(255 255 255 / .05); }
+.lastfm-credentials-actions { display: flex; align-items: center; gap: 12px; }
+@media (max-width: 640px) { .lastfm-credentials-grid { grid-template-columns: minmax(0, 1fr); } }
 .lastfm-switches { margin-top: 22px; }
 .settings-option { display: flex; align-items: center; justify-content: space-between; gap: 20px; padding-block: 15px; cursor: pointer; }
 .settings-option + .settings-option { border-top: 1px solid rgb(255 255 255 / .045); }

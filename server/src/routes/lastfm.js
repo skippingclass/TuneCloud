@@ -1,9 +1,25 @@
 import crypto from 'node:crypto';
 import { requireAuth } from '../auth.js';
 import { query, transaction } from '../db.js';
-import { configured, hash, encryptSession, decryptSession, DEFAULT_SETTINGS, lastfmRequest, LastfmError, eligible, trackMetadata, metadataPayload } from '../services/lastfm.js';
+import {
+  configured,
+  hasEncryptionKey,
+  resolveCallbackBaseUrl,
+  resolveUserCredentials,
+  serverCredentials,
+  hash,
+  encryptSession,
+  decryptSession,
+  DEFAULT_SETTINGS,
+  lastfmRequest,
+  LastfmError,
+  eligible,
+  trackMetadata,
+  metadataPayload,
+} from '../services/lastfm.js';
 
 const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const credentialFormat = /^[A-Za-z0-9_-]{16,128}$/;
 const fail = (message, statusCode = 400) => Object.assign(new Error(message), { statusCode });
 const fields = Object.keys(DEFAULT_SETTINGS);
 function settings(account) { return Object.fromEntries(fields.map(key => [key, account?.[key] ?? DEFAULT_SETTINGS[key]])); }
@@ -22,38 +38,105 @@ async function accountForUpdate(client, userId) {
 export default async function lastfmRoutes(app, { request = lastfmRequest } = {}) {
   app.addHook('onSend', async (req, reply, payload) => { reply.header('Cache-Control', 'no-store'); return payload; });
   const auth = { preHandler: requireAuth };
-  const available = () => { if (!configured()) throw fail('Last.fm is not configured on this server', 503); };
+
+  async function requireUserCredentials(req, { requireCallback = false } = {}) {
+    if (!hasEncryptionKey()) throw fail('Last.fm encryption key is unavailable on this server', 503);
+    const callbackBase = requireCallback ? resolveCallbackBaseUrl(req) : null;
+    if (requireCallback && !callbackBase) {
+      throw fail('Last.fm requires HTTPS (or localhost) to complete authorization', 503);
+    }
+    const creds = await resolveUserCredentials({ query }, req.user.id);
+    if (!creds) throw fail('Add your Last.fm API key and shared secret first', 503);
+    return { creds, callbackBase };
+  }
+
   app.get('/api/lastfm', auth, async req => {
     const account = (await query('SELECT * FROM lastfm_accounts WHERE user_id=$1', [req.user.id])).rows[0];
+    const customRow = (await query('SELECT api_key_hint FROM lastfm_user_credentials WHERE user_id=$1', [req.user.id])).rows[0];
     const counts = (await query('SELECT status,count(*)::int AS count FROM lastfm_outbox WHERE user_id=$1 GROUP BY status', [req.user.id])).rows;
-    return { configured: configured(), connected: Boolean(account), username: account?.username || null,
-      connectionId: account?.connection_id || null, needsReauth: account?.needs_reauth || false, settings: settings(account),
-      counts: Object.fromEntries(counts.map(r => [r.status, r.count])) };
+    const hasCallback = Boolean(resolveCallbackBaseUrl(req));
+    const hasEnc = hasEncryptionKey();
+    const serverConfigured = Boolean(configured() || (serverCredentials() && hasEnc && hasCallback));
+    const hasCustomKey = Boolean(customRow);
+    const isConfigured = Boolean(hasEnc && hasCallback && (hasCustomKey || serverCredentials()));
+    return {
+      configured: isConfigured,
+      serverConfigured,
+      hasCustomKey,
+      customKeyHint: customRow?.api_key_hint || null,
+      canConfigureCustomKey: Boolean(hasEnc && hasCallback),
+      connected: Boolean(account),
+      username: account?.username || null,
+      connectionId: account?.connection_id || null,
+      needsReauth: account?.needs_reauth || false,
+      settings: settings(account),
+      counts: Object.fromEntries(counts.map(r => [r.status, r.count])),
+    };
   });
+
+  app.put('/api/lastfm/credentials', auth, async req => {
+    if (!hasEncryptionKey()) throw fail('Last.fm encryption key is unavailable on this server', 503);
+    const apiKey = typeof req.body?.apiKey === 'string' ? req.body.apiKey.trim() : '';
+    const apiSecret = typeof req.body?.apiSecret === 'string' ? req.body.apiSecret.trim() : '';
+    if (!credentialFormat.test(apiKey) || !credentialFormat.test(apiSecret)) {
+      throw fail('Enter a valid Last.fm API key and shared secret');
+    }
+    const apiKeyEncrypted = encryptSession(apiKey);
+    const apiSecretEncrypted = encryptSession(apiSecret);
+    const hint = apiKey.slice(-4);
+    await transaction(async client => {
+      await client.query(
+        `INSERT INTO lastfm_user_credentials(user_id,api_key_encrypted,api_secret_encrypted,api_key_hint,updated_at)
+         VALUES($1,$2,$3,$4,now())
+         ON CONFLICT(user_id) DO UPDATE SET api_key_encrypted=$2,api_secret_encrypted=$3,api_key_hint=$4,updated_at=now()`,
+        [req.user.id, apiKeyEncrypted, apiSecretEncrypted, hint],
+      );
+      await client.query('DELETE FROM lastfm_auth_attempts WHERE user_id=$1', [req.user.id]);
+      await client.query('UPDATE lastfm_accounts SET needs_reauth=true WHERE user_id=$1', [req.user.id]);
+    });
+    return { success: true, customKeyHint: hint };
+  });
+
+  app.delete('/api/lastfm/credentials', auth, async req => {
+    await transaction(async client => {
+      await client.query('DELETE FROM lastfm_user_credentials WHERE user_id=$1', [req.user.id]);
+      await client.query('DELETE FROM lastfm_auth_attempts WHERE user_id=$1', [req.user.id]);
+      if (serverCredentials()) {
+        await client.query('UPDATE lastfm_accounts SET needs_reauth=true WHERE user_id=$1', [req.user.id]);
+      } else {
+        await client.query('DELETE FROM lastfm_accounts WHERE user_id=$1', [req.user.id]);
+      }
+    });
+    return { success: true };
+  });
+
   app.post('/api/lastfm/connect', auth, async req => {
-    available();
+    const { creds, callbackBase } = await requireUserCredentials(req, { requireCallback: true });
     const state = crypto.randomBytes(32).toString('hex');
     // Web authorization returns a token in the callback. Pre-issuing a token
     // selects Last.fm's desktop flow, which asks the user to return manually.
     await query(`INSERT INTO lastfm_auth_attempts(user_id,state_hash,token_hash,auth_version,expires_at) VALUES($1,$2,NULL,$3,now()+interval '10 minutes')
       ON CONFLICT(user_id) DO UPDATE SET state_hash=$2,token_hash=NULL,auth_version=$3,expires_at=EXCLUDED.expires_at`,
     [req.user.id, hash(state), req.user.auth_version]);
-    const callback = new URL(process.env.PUBLIC_URL);
+    const callback = new URL(callbackBase);
     callback.pathname = callback.pathname.replace(/\/$/, '') + '/settings'; callback.search = ''; callback.hash = '';
     callback.searchParams.set('lastfm_state', state);
     const url = new URL('https://www.last.fm/api/auth/');
-    url.search = new URLSearchParams({ api_key: process.env.LASTFM_API_KEY, cb: callback.href }).toString();
+    url.search = new URLSearchParams({ api_key: creds.apiKey, cb: callback.href }).toString();
     return { url: url.href };
   });
+
   app.post('/api/lastfm/complete', auth, async req => {
-    available();
+    const { creds } = await requireUserCredentials(req);
     const { token, state } = req.body || {};
     if (typeof token !== 'string' || !token.trim() || token.length > 256 || typeof state !== 'string' || !/^[a-f0-9]{64}$/.test(state)) throw fail('Invalid authorization callback');
     // Validate the authorization binding without holding a DB connection during Last.fm HTTP exchange.
     const existingAttempt = (await query(`SELECT user_id FROM lastfm_auth_attempts WHERE user_id=$1 AND state_hash=$2 AND (token_hash IS NULL OR token_hash=$3) AND auth_version=$4 AND expires_at>now()`,
       [req.user.id, hash(state), hash(token), req.user.auth_version])).rows[0];
     if (!existingAttempt) throw fail('Authorization expired or belongs to another account. Connect again.');
-    const result = await request('auth.getSession', { token });
+    const result = request === lastfmRequest
+      ? await lastfmRequest('auth.getSession', { token }, null, globalThis.fetch, creds)
+      : await request('auth.getSession', { token }, null, creds);
     if (!result.session?.key || !result.session?.name) throw fail('Invalid Last.fm session response', 502);
     const secret = encryptSession(result.session.key);
     return transaction(async client => {
@@ -77,6 +160,7 @@ export default async function lastfmRoutes(app, { request = lastfmRequest } = {}
       return { success: true };
     });
   });
+
   app.delete('/api/lastfm', auth, async req => {
     await transaction(async client => {
       await client.query('DELETE FROM lastfm_auth_attempts WHERE user_id=$1', [req.user.id]);
@@ -84,6 +168,7 @@ export default async function lastfmRoutes(app, { request = lastfmRequest } = {}
     });
     return { success: true };
   });
+
   app.patch('/api/lastfm/settings', auth, async req => {
     validateSettings(req.body);
     return transaction(async client => {
@@ -95,8 +180,9 @@ export default async function lastfmRoutes(app, { request = lastfmRequest } = {}
       return next;
     });
   });
+
   for (const kind of ['now-playing', 'scrobble']) app.post(`/api/lastfm/${kind}`, auth, async req => {
-    available();
+    const { creds } = await requireUserCredentials(req);
     const body = req.body || {};
     if (!Number.isInteger(body.trackId) || body.trackId <= 0 || body.trackId > 2147483647 || !uuid.test(body.eventId || '') || !uuid.test(body.connectionId || '') ||
       !Number.isInteger(body.startedAt) || body.startedAt < 0 || body.startedAt > Math.floor(Date.now() / 1000) + 60 ||
@@ -128,7 +214,11 @@ export default async function lastfmRoutes(app, { request = lastfmRequest } = {}
         return { accepted: false, reason: 'upstream_error' };
       }
       try {
-        await request('track.updateNowPlaying', prep.payload, sessionKey);
+        if (request === lastfmRequest) {
+          await lastfmRequest('track.updateNowPlaying', prep.payload, sessionKey, globalThis.fetch, creds);
+        } else {
+          await request('track.updateNowPlaying', prep.payload, sessionKey, creds);
+        }
         return { accepted: true };
       } catch (error) {
         if (error.code === 9) {
@@ -152,21 +242,25 @@ export default async function lastfmRoutes(app, { request = lastfmRequest } = {}
       return { accepted: true };
     });
   });
+
   app.get('/api/lastfm/queue', auth, async req => {
     const offset = Number(req.query.offset || 0);
     if (!Number.isInteger(offset) || offset < 0 || offset > 1000000) throw fail('Invalid offset');
     const { rows } = await query(`SELECT id,event_id,track_id,payload,status,attempts,last_error,next_attempt_at,created_at FROM lastfm_outbox WHERE user_id=$1 ORDER BY id DESC LIMIT 25 OFFSET $2`, [req.user.id, offset]);
     return { items: rows };
   });
+
   app.post('/api/lastfm/retry', auth, async req => {
     await query(`UPDATE lastfm_outbox SET next_attempt_at=now() WHERE user_id=$1 AND status='pending' AND last_error IS NOT NULL`, [req.user.id]);
     return { success: true };
   });
+
   app.get('/api/lastfm/rules', auth, async req => {
     const tracks = (await query(`SELECT r.*,t.title,COALESCE(t.track_artist_credit,a.name) AS artist FROM lastfm_track_rules r JOIN tracks t ON t.id=r.track_id LEFT JOIN artists a ON a.id=t.artist_id WHERE r.user_id=$1 ORDER BY t.title`, [req.user.id])).rows;
     const artists = (await query(`SELECT b.artist_id,a.name FROM lastfm_artist_blocks b JOIN artists a ON a.id=b.artist_id WHERE b.user_id=$1 ORDER BY a.name`, [req.user.id])).rows;
     return { tracks, artists };
   });
+
   app.get('/api/lastfm/tracks/:id', auth, async req => {
     const account = (await query('SELECT * FROM lastfm_accounts WHERE user_id=$1', [req.user.id])).rows[0];
     const data = await trackMetadata({ query }, Number(req.params.id), req.user.id, account || DEFAULT_SETTINGS);
@@ -174,6 +268,7 @@ export default async function lastfmRoutes(app, { request = lastfmRequest } = {}
     return { overrides: data.track.overrides, blocked: data.track.track_blocked, artistBlocked: data.track.artist_blocked,
       artistId: data.track.artist_id, original: metadataPayload(data.track, account || DEFAULT_SETTINGS), preview: data.payload };
   });
+
   app.put('/api/lastfm/tracks/:id', auth, async req => {
     const { overrides, blocked } = req.body || {};
     if (!overrides || typeof overrides !== 'object' || Array.isArray(overrides) || typeof blocked !== 'boolean') throw fail('Invalid track rule');
@@ -189,10 +284,12 @@ export default async function lastfmRoutes(app, { request = lastfmRequest } = {}
       ON CONFLICT(user_id,track_id) DO UPDATE SET overrides=$3,blocked=$4`, [req.user.id, req.params.id, overrides, blocked]);
     return { success: true };
   });
+
   app.delete('/api/lastfm/tracks/:id', auth, async req => {
     await query('DELETE FROM lastfm_track_rules WHERE user_id=$1 AND track_id=$2', [req.user.id, req.params.id]);
     return { success: true };
   });
+
   app.put('/api/lastfm/artists/:id', auth, async req => {
     if (typeof req.body?.blocked !== 'boolean') throw fail('Invalid artist rule');
     if (!(await query('SELECT id FROM artists WHERE id=$1', [req.params.id])).rowCount) throw fail('Artist not found', 404);
@@ -200,6 +297,7 @@ export default async function lastfmRoutes(app, { request = lastfmRequest } = {}
     else await query('DELETE FROM lastfm_artist_blocks WHERE user_id=$1 AND artist_id=$2', [req.user.id, req.params.id]);
     return { success: true };
   });
+
   // Route-local upstream errors have safe messages; Fastify handles validation/DB errors.
   app.setErrorHandler((error, req, reply) => {
     if (error instanceof LastfmError) return reply.code(502).send({ error: error.message });

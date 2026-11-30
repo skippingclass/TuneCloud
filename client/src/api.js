@@ -236,6 +236,8 @@ export const api = {
   history: (params = {}, opts) => fetchJson(`/history?${new URLSearchParams(params)}`, opts),
   scrobble: (id, eventId) => fetchJson(`/scrobble/${id}`, { method: 'POST', body: JSON.stringify({ eventId }) }),
   lastfm: () => fetchJson('/lastfm'),
+  lastfmSaveCredentials: (data) => fetchJson('/lastfm/credentials', { method: 'PUT', body: JSON.stringify(data) }),
+  lastfmDeleteCredentials: () => fetchJson('/lastfm/credentials', { method: 'DELETE' }),
   lastfmConnect: () => fetchJson('/lastfm/connect', { method: 'POST' }),
   lastfmComplete: (data) => fetchJson('/lastfm/complete', { method: 'POST', body: JSON.stringify(data) }),
   lastfmDisconnect: () => fetchJson('/lastfm', { method: 'DELETE' }),

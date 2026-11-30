@@ -142,7 +142,8 @@ export async function buildApp() {
   await playlists(app);
   const { default: lastfm } = await import('./routes/lastfm.js');
   await app.register(lastfm);
-  const { startWorker } = await import('./services/lastfm.js');
+  const { initLastfmEncryption, startWorker } = await import('./services/lastfm.js');
+  await initLastfmEncryption().catch(() => {});
   let stopLastfm;
   app.addHook('onListen', async () => { stopLastfm = startWorker(app.log); });
   app.addHook('onClose', async () => { await stopLastfm?.(); });
@@ -171,6 +172,8 @@ async function main() {
   const jwtSecret = await ensureJwtSecret();
   validateSecurityConfig({ ...process.env, JWT_SECRET: jwtSecret });
   await migrateSubsonicEncryption();
+  const { initLastfmEncryption } = await import('./services/lastfm.js');
+  await initLastfmEncryption();
   await initCoversDir();
   await seedAdmin();
   const app = await buildApp();

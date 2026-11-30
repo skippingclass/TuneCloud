@@ -1,5 +1,5 @@
 import { useEffect, useId, useRef, useState } from 'react';
-import { Check, CheckCheck, ChevronDown, ChevronLeft, ChevronRight, ExternalLink, Loader2, Music2, RefreshCw, RotateCcw, TriangleAlert } from 'lucide-react';
+import { Check, CheckCheck, ChevronDown, ChevronLeft, ChevronRight, ExternalLink, KeyRound, Loader2, Music2, RefreshCw, RotateCcw, TriangleAlert } from 'lucide-react';
 import { api } from '../../api.js';
 import { lastfmChanged } from '../../utils/lastfm.js';
 
@@ -35,10 +35,14 @@ export function LastfmSettings() {
   const [rules, setRules] = useState({ tracks: [], artists: [] });
   const [offset, setOffset] = useState(0);
   const [expanded, setExpanded] = useState(false);
+  const [editingKey, setEditingKey] = useState(false);
+  const [apiKeyInput, setApiKeyInput] = useState('');
+  const [apiSecretInput, setApiSecretInput] = useState('');
   const [error, setError] = useState('');
   const [notice, setNotice] = useState('');
   const [busy, setBusy] = useState(false);
   const started = useRef(false);
+
   async function load(page = offset, syncDraft = true) {
     const [next, queue, nextRules] = await Promise.all([api.lastfm(), api.lastfmQueue(page), api.lastfmRules()]);
     const boundedSettings = { ...next.settings };
@@ -46,12 +50,14 @@ export function LastfmSettings() {
     setStatus(next); setDraft(previous => syncDraft || !previous ? boundedSettings : previous);
     setItems(queue.items); setRules(nextRules); setOffset(page);
   }
+
   async function action(fn, { page = offset, syncDraft = false, message = '' } = {}) {
     setBusy(true); setError(''); setNotice('');
     try { await fn(); lastfmChanged(); await load(page, syncDraft); setNotice(message); }
     catch (e) { setError(e.message); if (!status) await load(0, true).catch(() => {}); }
     finally { setBusy(false); }
   }
+
   useEffect(() => {
     if (started.current) return;
     started.current = true;
@@ -67,9 +73,89 @@ export function LastfmSettings() {
       }, { syncDraft: true });
     } else load(0).catch(e => setError(e.message));
   }, []);
+
+  const handleSaveCredentials = event => {
+    event.preventDefault();
+    const apiKey = apiKeyInput.trim();
+    const apiSecret = apiSecretInput.trim();
+    if (!apiKey || !apiSecret) {
+      setError('Enter both your Last.fm API key and shared secret.');
+      return;
+    }
+    action(async () => {
+      await api.lastfmSaveCredentials({ apiKey, apiSecret });
+      setApiKeyInput('');
+      setApiSecretInput('');
+      setEditingKey(false);
+    }, { syncDraft: true, message: 'API credentials saved' });
+  };
+
   const dirty = draft && status && Object.keys(defaults).some(key => draft[key] !== status.settings[key]);
   const change = (key, value) => { setDraft(previous => ({ ...previous, [key]: value })); setNotice(''); };
   const ruleCount = rules.tracks.length + rules.artists.length;
+  const canUseCustomKey = status?.canConfigureCustomKey !== false;
+  const showInlineKeyForm = Boolean(status && !status.configured && canUseCustomKey) || editingKey;
+
+  const renderKeyForm = () => (
+    <form onSubmit={handleSaveCredentials} className="lastfm-credentials-form">
+      <div className="lastfm-credentials-copy">
+        <strong><KeyRound size={14} />Last.fm API credentials</strong>
+        <p>
+          Existing keys remain free for scrobbling; creating a new key requires Last.fm Pro.{' '}
+          <a href="https://www.last.fm/api/account/create" target="_blank" rel="noreferrer">
+            Get API key<ExternalLink size={11} />
+          </a>
+        </p>
+      </div>
+      <div className="lastfm-credentials-grid">
+        <label className="lastfm-field">
+          <span>API Key</span>
+          <input
+            type="text"
+            aria-label="Last.fm API Key"
+            placeholder="32-character API key"
+            value={apiKeyInput}
+            onChange={e => setApiKeyInput(e.target.value)}
+            autoComplete="off"
+            spellCheck={false}
+            disabled={busy}
+            required
+          />
+        </label>
+        <label className="lastfm-field">
+          <span>Shared Secret</span>
+          <input
+            type="password"
+            aria-label="Last.fm Shared Secret"
+            placeholder="32-character shared secret"
+            value={apiSecretInput}
+            onChange={e => setApiSecretInput(e.target.value)}
+            autoComplete="off"
+            spellCheck={false}
+            disabled={busy}
+            required
+          />
+        </label>
+      </div>
+      <div className="lastfm-credentials-actions">
+        <button type="submit" className="settings-button is-primary" disabled={busy || !apiKeyInput.trim() || !apiSecretInput.trim()}>
+          {busy ? <Loader2 size={14} className="animate-spin" /> : <Check size={14} />}
+          Save API key
+        </button>
+        {editingKey && (
+          <button
+            type="button"
+            className="settings-text-button"
+            disabled={busy}
+            onClick={() => { setEditingKey(false); setApiKeyInput(''); setApiSecretInput(''); }}
+          >
+            Cancel
+          </button>
+        )}
+      </div>
+    </form>
+  );
+
   return <section className="settings-card lastfm-card" aria-labelledby={`${formId}-heading`}>
     <header className="settings-card-header">
       <div><h2 id={`${formId}-heading`}>Last.fm</h2><p>Scrobble plays from the web player.</p></div>
@@ -77,13 +163,15 @@ export function LastfmSettings() {
     </header>
     {error && <p role="alert" className="settings-message is-error"><TriangleAlert size={15} />{error}</p>}
     {!status ? <p className="settings-muted" role="status"><Loader2 size={15} className="animate-spin" />Loading Last.fm…</p> : <>
-      {!status.configured && <p className="settings-message">Last.fm is not configured on this server. Ask your administrator to enable it.</p>}
+      {!status.configured && !canUseCustomKey && (
+        <p className="settings-message">Last.fm requires HTTPS (or localhost) to authorize your account.</p>
+      )}
       <div className="lastfm-account">
         <div className="lastfm-avatar" aria-hidden="true">{status.connected ? status.username.slice(0, 1).toUpperCase() : <Music2 size={20} />}</div>
         <div className="lastfm-account-copy">
           {status.connected ? <><a href={`https://www.last.fm/user/${encodeURIComponent(status.username)}`} target="_blank" rel="noreferrer">{status.username}<ExternalLink size={12} /></a>
             <span><i className={`settings-status-dot ${status.needsReauth ? 'is-warning' : 'is-success'}`} />{status.needsReauth ? 'Reconnect to continue' : 'Connected'}</span></>
-            : <><strong>Connect your account</strong><span>Keep your Last.fm history up to date.</span></>}
+            : <><strong>Connect your account</strong><span>{status.configured ? 'Authorize TuneCloud to scrobble your plays.' : 'Add your Last.fm API key below to enable scrobbling.'}</span></>}
         </div>
         {status.connected ? <details className="lastfm-account-menu"><summary>Account<ChevronDown size={13} /></summary><div>
           <button type="button" disabled={busy || !status.configured} onClick={() => action(async () => { const result = await api.lastfmConnect(); window.location.assign(result.url); })}>Reconnect Last.fm</button>
@@ -91,7 +179,12 @@ export function LastfmSettings() {
           <p>Reconnecting or disconnecting clears pending scrobbles.</p>
         </div></details> : <button type="button" className="settings-button is-primary" disabled={busy || !status.configured} onClick={() => action(async () => { const result = await api.lastfmConnect(); window.location.assign(result.url); })}>Connect Last.fm</button>}
       </div>
-      {status.needsReauth && <p className="settings-message is-warning">Your session has expired. Reconnect your account to resume scrobbling.</p>}
+      {status.needsReauth && <p className="settings-message is-warning">Your session has expired or your API key changed. Reconnect your account to resume scrobbling.</p>}
+
+      {!status.connected && showInlineKeyForm && (
+        <div className="lastfm-credentials">{renderKeyForm()}</div>
+      )}
+
       {status.connected && draft && <form onSubmit={event => { event.preventDefault(); action(() => api.lastfmSettings(draft), { syncDraft: true, message: 'Settings saved' }); }}>
         <div className="lastfm-switches">{switches.map(([key, title, description]) => <label key={key} className="settings-option">
           <span><span className="settings-option-title" id={`${formId}-${key}-title`}>{title}</span><span className="settings-option-description" id={`${formId}-${key}-description`}>{description}</span></span>
@@ -108,6 +201,53 @@ export function LastfmSettings() {
         <div className="lastfm-save-row"><button className="settings-button is-primary" disabled={busy || !dirty}>{busy ? <Loader2 size={14} className="animate-spin" /> : <Check size={14} />}Save settings</button>
           <span role="status">{notice || (dirty ? 'Unsaved changes' : 'All changes saved')}</span></div>
       </form>}
+
+      {canUseCustomKey && (status.configured || status.hasCustomKey) && (
+        <div className="lastfm-credentials lastfm-credentials-bar">
+          {status.hasCustomKey ? (
+            <>
+              <div className="lastfm-credentials-summary">
+                <span className="lastfm-credentials-badge">
+                  <KeyRound size={13} />
+                  <span>Personal API key</span>
+                  {status.customKeyHint && <code>••••{status.customKeyHint}</code>}
+                </span>
+                <div className="lastfm-credentials-inline-actions">
+                  <button type="button" className="settings-text-button" disabled={busy} onClick={() => setEditingKey(v => !v)}>
+                    {editingKey ? 'Close' : 'Replace'}
+                  </button>
+                  <button
+                    type="button"
+                    className="settings-text-button"
+                    disabled={busy}
+                    onClick={() => action(async () => {
+                      await api.lastfmDeleteCredentials();
+                      setEditingKey(false);
+                    }, { page: 0, syncDraft: true, message: 'Personal API key removed' })}
+                  >
+                    Remove
+                  </button>
+                </div>
+              </div>
+              {status.connected && editingKey && renderKeyForm()}
+            </>
+          ) : (
+            <>
+              <div className="lastfm-credentials-summary">
+                <span className="lastfm-credentials-badge is-muted">
+                  <KeyRound size={13} />
+                  <span>Using server API key</span>
+                </span>
+                <button type="button" className="settings-text-button" disabled={busy} onClick={() => setEditingKey(v => !v)}>
+                  {editingKey ? 'Close' : 'Use personal API key'}
+                </button>
+              </div>
+              {status.connected && editingKey && renderKeyForm()}
+            </>
+          )}
+        </div>
+      )}
+
       {status.connected && <div className="lastfm-delivery">
         <div className="settings-section-heading"><h3>Scrobble history</h3><button type="button" className="settings-icon-button" aria-label="Refresh scrobble history" title="Refresh" disabled={busy} onClick={() => action(() => Promise.resolve())}><RefreshCw size={15} className={busy ? 'animate-spin' : ''} /></button></div>
         <dl className="lastfm-counts">{[['sent', 'Sent'], ['pending', 'Pending'], ['ignored', 'Ignored'], ['failed', 'Failed']].map(([key, label]) => <div key={key}><dt>{label}</dt><dd className={key === 'failed' && status.counts[key] ? 'is-error' : ''}>{status.counts[key] || 0}</dd></div>)}</dl>
