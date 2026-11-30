@@ -29,78 +29,18 @@ export function shuffleOrder(length, currentIndex) {
   ].filter((i) => i >= 0 && i < length);
 }
 
-export const CROSSFADE_KEY = 'tunecloud-crossfade';
-export const RELOAD_RESUME_TTL_MS = 15000;
-
-export function clampCrossfade(value) {
-  const n = Number(value);
-  if (!Number.isFinite(n) || n <= 0) return 0;
-  return Math.min(12, Math.round(n));
-}
-
-export function readCrossfadeSetting() {
-  try {
-    return clampCrossfade(localStorage.getItem(CROSSFADE_KEY));
-  } catch {
-    return 0;
-  }
-}
-
-export function effectiveCrossfadeSeconds(crossfadeSeconds, durationSeconds) {
-  const cf = clampCrossfade(crossfadeSeconds);
-  if (cf <= 0 || !Number.isFinite(durationSeconds) || durationSeconds <= cf * 2 + 3) return 0;
-  return cf;
-}
-
-/** Equal-power crossfade curve: constant perceived loudness across track boundaries. */
-export function equalPowerGains(progress) {
-  const p = Math.max(0, Math.min(1, Number.isFinite(progress) ? progress : 0));
-  return {
-    outGain: Math.cos(p * Math.PI * 0.5),
-    inGain: Math.sin(p * Math.PI * 0.5),
-  };
-}
-
-export function isReloadNavigation() {
-  try {
-    const entries = performance?.getEntriesByType?.('navigation');
-    if (Array.isArray(entries) && entries[0]?.type) {
-      return entries[0].type === 'reload';
-    }
-    return performance?.navigation?.type === 1;
-  } catch {
-    return false;
-  }
-}
-
-export function writeReloadResume(userId, trackId, time, now = Date.now()) {
-  try {
-    if (typeof sessionStorage === 'undefined' || !trackId) return;
-    sessionStorage.setItem(
-      `tunecloud-reload-resume:${userId}`,
-      JSON.stringify({
-        trackId: String(trackId),
-        time: Number.isFinite(time) && time >= 0 ? time : 0,
-        at: now,
-      })
-    );
-  } catch {}
-}
-
-export function consumeReloadResume(userId, expectedTrackId, { isReload = isReloadNavigation(), now = Date.now() } = {}) {
-  try {
-    if (typeof sessionStorage === 'undefined') return null;
-    const key = `tunecloud-reload-resume:${userId}`;
-    const raw = sessionStorage.getItem(key);
-    sessionStorage.removeItem(key);
-    if (!raw || !isReload) return null;
-    const parsed = JSON.parse(raw);
-    if (!parsed || String(parsed.trackId) !== String(expectedTrackId)) return null;
-    if (!Number.isFinite(parsed.at) || now - parsed.at > RELOAD_RESUME_TTL_MS || now - parsed.at < -5000) return null;
-    return Number.isFinite(parsed.time) && parsed.time >= 0 ? parsed.time : 0;
-  } catch {
-    return null;
-  }
+/**
+ * Computes how early (in seconds) to start a preloaded next audio deck so its first decoded
+ * sample lands seamlessly on the outgoing track's final sample (compensating for browser audio
+ * pipeline latency without cutting off the outgoing tail).
+ */
+export function gaplessLookaheadSec(audioCtx = null) {
+  const base = Number(audioCtx?.baseLatency);
+  const out = Number(audioCtx?.outputLatency);
+  const measured = (Number.isFinite(base) && base > 0 ? base : 0)
+    + (Number.isFinite(out) && out > 0 ? out * 0.5 : 0);
+  if (measured > 0) return Math.max(0.02, Math.min(0.065, measured + 0.012));
+  return 0.035;
 }
 
 export function readPlaybackSession(key) {

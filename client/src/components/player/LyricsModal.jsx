@@ -2,7 +2,7 @@ import { useEffect, useState } from 'react';
 import { X, Maximize2, Minimize2, Volume2, VolumeX, ListMusic, Heart } from 'lucide-react';
 import { useDialog } from '../../hooks/useDialog.js';
 import { usePlayer } from '../../context/PlayerContext.jsx';
-import { LyricsContent, LyricsSource } from './LyricsContent.jsx';
+import { LyricsContent } from './LyricsContent.jsx';
 import { KawarpAmbience } from './KawarpAmbience.jsx';
 import { PlaybackArtwork, PlaybackIdentity, PlaybackTimeline, PlaybackTransport } from './PlaybackDetails.jsx';
 import { RangeControl } from './RangeControl.jsx';
@@ -68,7 +68,7 @@ export function LyricsModal({ onGoToAlbum, onGoToArtist }) {
     className={`full-player font-lyrics ${playerView === 'lyrics' ? 'show-lyrics' : 'show-artwork'}`}>
     <KawarpAmbience coverUrl={coverUrl} isPlaying={isPlaying} variant="full" className="full-player-ambience" />
     <header className="full-player-header">
-      <div className="full-player-source">{playerView === 'lyrics' && <LyricsSource data={lyrics.data} loading={lyrics.loading} />}</div>
+      <div className="full-player-source" />
       <div className="player-view-switch" role="group" aria-label="Player view">
         <button data-autofocus={playerView === 'artwork' ? true : undefined} onClick={() => setPlayerView('artwork')} aria-pressed={playerView === 'artwork'}>Artwork</button>
         <button data-autofocus={playerView === 'lyrics' ? true : undefined} onClick={() => setPlayerView('lyrics')} aria-pressed={playerView === 'lyrics'}>Lyrics</button>

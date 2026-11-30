@@ -1183,6 +1183,50 @@ select option { background: #19191e; color: #ececf1; }
   will-change: transform;
 }
 .is-compact .lyrics-bg-line { font-size: 13px; }
+/* Spicy Lyrics-style musical interlude waiting dots (collapse cleanly when inactive). */
+.lyrics-line.is-interlude {
+  cursor: default;
+  max-height: 0;
+  padding-top: 0;
+  padding-bottom: 0;
+  margin-top: 0;
+  margin-bottom: 0;
+  opacity: 0;
+  overflow: hidden;
+  pointer-events: none;
+  filter: none !important;
+  transition: max-height .36s cubic-bezier(.22,1,.36,1), padding .36s cubic-bezier(.22,1,.36,1), margin .36s cubic-bezier(.22,1,.36,1), opacity .28s ease;
+}
+.lyrics-line.is-interlude.is-active {
+  max-height: 60px;
+  padding-top: 14px;
+  padding-bottom: 14px;
+  margin-top: 8px;
+  margin-bottom: 8px;
+  opacity: 1;
+}
+.is-compact .lyrics-line.is-interlude.is-active { max-height: 40px; padding-top: 8px; padding-bottom: 8px; margin-top: 2px; margin-bottom: 2px; }
+.lyrics-dots {
+  display: inline-flex;
+  align-items: center;
+  gap: 11px;
+  padding: 4px 2px;
+  transform: scale(var(--dot-group-scale, 1));
+  transform-origin: center center;
+  opacity: var(--dot-group-opacity, 1);
+  will-change: transform, opacity;
+}
+.is-compact .lyrics-dots { gap: 8px; }
+.lyrics-dot {
+  width: 12px;
+  height: 12px;
+  border-radius: 50%;
+  background: #fff;
+  opacity: var(--dot-opacity, .18);
+  box-shadow: 0 0 12px rgba(255, 255, 255, var(--dot-glow, 0));
+  will-change: opacity;
+}
+.is-compact .lyrics-dot { width: 8px; height: 8px; }
 .lyrics-source-attribution { display: inline-flex; flex-wrap: wrap; align-items: baseline; gap: 0 5px; }
 .full-player-source a:hover { color: #fff; text-decoration: underline; }
 .lyrics-credits { margin-top: 28px; padding: 14px 14px 8px; border-top: 1px solid rgba(255, 255, 255, .08); color: rgba(255, 255, 255, .42); font-size: 12px; line-height: 1.55; display: flex; flex-direction: column; gap: 4px; }

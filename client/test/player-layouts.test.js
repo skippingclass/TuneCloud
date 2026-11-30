@@ -53,7 +53,8 @@ test('desktop Now playing docks a panel; artwork/lyrics share one full player an
     assert.ok(named(byClass(full, 'full-player-art'), 'Playback position'));
     assert.ok(byClass(cover, 'np-transport'));
     assert.ok(byClass(full, 'full-player-ambience'));
-    assert.match(byClass(full, 'full-player-source').textContent, /synced via local/);
+    assert.equal(byClass(full, 'full-player-source').textContent, '');
+    assert.match(byClass(full, 'lyrics-credits').textContent, /synced via local/);
     assert.ok(named(cover, 'Like track'));
     assert.equal(named(cover, 'Volume').getAttribute('aria-orientation'), 'vertical');
     assert.equal(byClass(full, 'full-player-footer'), null);

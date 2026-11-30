@@ -15,7 +15,116 @@ export const BLOOM = {
   LIFT_EM: 0.0588,
   LIFT_OMEGA: 5.0,
   LIFT_DAMPING: 0.93,
+  // 1:1 Spicy Lyrics Mobile interlude dots constants (BloomMotion.kt)
+  INTERLUDE_THRESHOLD_MS: 3000,
+  INTERLUDE_CLOSE_MS: 500,
+  DOT_DIM: 0.18,
+  DOT_LIT: 0.94,
+  DOT_ENTER_MS: 750,
+  DOT_ENTER_STAGGER_MS: 50,
+  BREATH_MS: 4000,
+  BREATH_SCALE: 0.2,
+  EXIT_GROW_MS: 750,
+  EXIT_SHRINK_MS: 250,
+  EXIT_SCALE: 0.5,
 };
+
+/** Exact CSS cubic-bezier(x1, y1, x2, y2) solver via Newton-Raphson + bisection fallback. */
+function makeCubicBezier(x1, y1, x2, y2) {
+  const sampleX = (t) => ((3 * (1 - t) * (1 - t) * x1 + 3 * (1 - t) * t * x2) + t * t) * t;
+  const sampleY = (t) => ((3 * (1 - t) * (1 - t) * y1 + 3 * (1 - t) * t * y2) + t * t) * t;
+  const derivX = (t) => 3 * (1 - t) * (1 - t) * x1 + 6 * (1 - t) * t * (x2 - x1) + 3 * t * t * (1 - x2);
+  return (x) => {
+    const cx = Math.max(0, Math.min(1, x));
+    if (cx <= 0) return 0;
+    if (cx >= 1) return 1;
+    let t = cx;
+    for (let i = 0; i < 6; i++) {
+      const err = sampleX(t) - cx;
+      if (Math.abs(err) < 1e-6) break;
+      const d = derivX(t);
+      if (Math.abs(d) < 1e-6) break;
+      t = Math.max(0, Math.min(1, t - err / d));
+    }
+    if (Math.abs(sampleX(t) - cx) > 1e-4) {
+      let lo = 0;
+      let hi = 1;
+      t = cx;
+      for (let i = 0; i < 12; i++) {
+        const mid = (lo + hi) * 0.5;
+        if (sampleX(mid) < cx) lo = mid;
+        else hi = mid;
+        t = mid;
+      }
+    }
+    return sampleY(t);
+  };
+}
+
+const dotFillEase = makeCubicBezier(0, 0.25, 1, 0.58);
+const dotExitEase = makeCubicBezier(0.25, 0, 1, 0.2);
+const dotBreathEase = makeCubicBezier(0.5, 0.02, 0.42, 0.98);
+const dotGrowEase = makeCubicBezier(0.25, 0.1, 0.25, 1);
+
+function interludeExitAt(durationMs, closeMs = BLOOM.INTERLUDE_CLOSE_MS) {
+  return Math.max(0, durationMs - closeMs - BLOOM.EXIT_GROW_MS);
+}
+
+/** 1:1 port of BloomMotion.dotOpacity: dot `index` of `count` opacity `elapsedMs` into an interlude. */
+export function dotOpacity(elapsedMs, durationMs, index, count = 3, closeMs = BLOOM.INTERLUDE_CLOSE_MS) {
+  const n = Math.max(1, count);
+  const exitAt = interludeExitAt(durationMs, closeMs);
+  const share = Math.max(1, (exitAt + BLOOM.EXIT_GROW_MS) / n);
+  let fill;
+  if (index < n - 1) {
+    fill = dotFillEase((elapsedMs - index * share) / share);
+  } else {
+    const from = index * share;
+    const room = Math.max(1, exitAt - from);
+    const reached = Math.min(1, room / share);
+    if (elapsedMs < exitAt) {
+      fill = reached * dotFillEase((elapsedMs - from) / room);
+    } else {
+      fill = reached + (1 - reached) * Math.max(0, Math.min(1, (elapsedMs - exitAt) / BLOOM.EXIT_GROW_MS));
+    }
+  }
+  const enterRaw = Math.max(0, Math.min(1, (elapsedMs - index * BLOOM.DOT_ENTER_STAGGER_MS) / BLOOM.DOT_ENTER_MS));
+  const enter = enterRaw * enterRaw;
+  return (BLOOM.DOT_DIM + (BLOOM.DOT_LIT - BLOOM.DOT_DIM) * fill) * enter;
+}
+
+function breathCurve(x) {
+  return x < 0.5
+    ? 1 + BLOOM.BREATH_SCALE * dotBreathEase(x * 2)
+    : 1 + BLOOM.BREATH_SCALE - BLOOM.BREATH_SCALE * dotBreathEase((x - 0.5) * 2);
+}
+
+/** 1:1 port of BloomMotion.dotGroup: whole-group breathing scale + swell-and-shrink exit. */
+export function dotGroup(elapsedMs, durationMs, closeMs = BLOOM.INTERLUDE_CLOSE_MS) {
+  const exitAt = interludeExitAt(durationMs, closeMs);
+  const breathScale = (at) => {
+    const cycles = Math.floor(exitAt / BLOOM.BREATH_MS);
+    if (cycles < 1) return 1;
+    const length = exitAt / cycles;
+    const clamped = Math.max(0, Math.min(exitAt, at));
+    return breathCurve((clamped % length) / length);
+  };
+
+  if (elapsedMs < exitAt) {
+    return { scale: breathScale(elapsedMs), opacity: 1 };
+  }
+  if (elapsedMs < exitAt + BLOOM.EXIT_GROW_MS) {
+    const from = breathScale(exitAt);
+    const top = 1 + BLOOM.BREATH_SCALE;
+    const p = Math.max(0, Math.min(1, (elapsedMs - exitAt) / BLOOM.EXIT_GROW_MS));
+    return { scale: from + (top - from) * dotGrowEase(p), opacity: 1 };
+  }
+  const x = dotExitEase((elapsedMs - exitAt - BLOOM.EXIT_GROW_MS) / BLOOM.EXIT_SHRINK_MS);
+  return {
+    scale: 1 + BLOOM.BREATH_SCALE + (BLOOM.EXIT_SCALE - 1 - BLOOM.BREATH_SCALE) * x,
+    opacity: Math.max(0, 1 - x),
+  };
+}
 
 /**
  * Smooths coarse HTMLMediaElement `currentTime` updates into a true 60/120fps monotonic clock.

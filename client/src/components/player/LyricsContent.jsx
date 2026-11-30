@@ -8,6 +8,8 @@ import {
   BLOOM,
   SpicyPlaybackClock,
   bloomLift,
+  dotGroup,
+  dotOpacity,
   gradientPosition,
   measureWordSpans,
   sweepEdges,
@@ -107,11 +109,12 @@ export function LyricsContent({ enabled = true, compact = false, result = null, 
   }, [currentTrack?.id]);
 
   const activeLineObj = data?.synced && active >= 0 ? data.lines[active] : null;
+  const activeIsInterlude = Boolean(activeLineObj?.isInterlude);
   // Only enable word-by-word bloom when the lyric source provides REAL word/syllable timestamps (Spicy Lyrics, lrc.red).
-  const activeWordTokens = activeLineObj && lyricsGlow
+  const activeWordTokens = activeLineObj && !activeIsInterlude && lyricsGlow
     ? (activeLineObj.wordTokens || data.wordLines?.get(activeLineObj.startMs) || null)
     : null;
-  const activeBgGroups = activeLineObj?.background?.length ? activeLineObj.background : null;
+  const activeBgGroups = !activeIsInterlude && activeLineObj?.background?.length ? activeLineObj.background : null;
   const wordBloomActive = Boolean(activeWordTokens && activeWordTokens.length > 0);
   const groupedActiveTokens = wordBloomActive ? groupWordTokens(activeWordTokens) : null;
   const hasActiveBgAnimation = Boolean(!compact && activeBgGroups && activeBgGroups.length > 0);
@@ -129,11 +132,16 @@ export function LyricsContent({ enabled = true, compact = false, result = null, 
     container.scrollTo?.({ top: Math.max(0, top), behavior: reducedMotion ? 'instant' : 'smooth' });
   }, [active, currentTrack?.id, compact, enabled]);
 
-  // 1:1 Spicy Lyrics Mobile Bloom sweep for lead AND background vocals: continuous pixel-space light edge + smooth clock + spring lift.
+  // 1:1 Spicy Lyrics Mobile Bloom sweep for lead, background vocals, AND musical interlude dots.
   useEffect(() => {
     const lineEl = activeLine.current;
-    if (!lineEl || !activeLineObj || (!wordBloomActive && !hasActiveBgAnimation)) return undefined;
+    if (!lineEl || !activeLineObj || (!wordBloomActive && !hasActiveBgAnimation && !activeIsInterlude)) return undefined;
     const reducedMotion = typeof window !== 'undefined' && window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
+
+    const dotsGroupEl = activeIsInterlude ? lineEl.querySelector('.lyrics-dots') : null;
+    const dotEls = activeIsInterlude ? Array.from(lineEl.querySelectorAll('.lyrics-dot')) : [];
+    const interludeStart = activeIsInterlude ? activeLineObj.startMs : 0;
+    const interludeDur = activeIsInterlude ? Math.max(1000, (activeLineObj.endMs || interludeStart + 3000) - interludeStart) : 0;
 
     const leadEls = wordBloomActive ? Array.from(lineEl.querySelectorAll('.lyrics-word')) : [];
     const leadWords = wordBloomActive ? activeWordTokens.filter((t) => t.isWord) : [];
@@ -161,7 +169,7 @@ export function LyricsContent({ enabled = true, compact = false, result = null, 
       };
     }).filter(Boolean);
 
-    if (leadN === 0 && bgTrackers.length === 0) return undefined;
+    if (leadN === 0 && bgTrackers.length === 0 && dotEls.length === 0) return undefined;
 
     const onResize = () => {
       if (leadN > 0) leadMetrics = measureWordSpans(leadEls, leadWords);
@@ -178,6 +186,29 @@ export function LyricsContent({ enabled = true, compact = false, result = null, 
       const durMs = ((audio?.duration && Number.isFinite(audio.duration) ? audio.duration : duration) || 0) * 1000;
       const smoothMs = clockRef.current.positionMs(measuredMs, isPlaying, speed, nowMs, durMs);
       const t = smoothMs - BLOOM.POSITION_SHIFT_MS;
+
+      if (activeIsInterlude && dotsGroupEl && dotEls.length > 0) {
+        const elapsed = Math.max(0, t - interludeStart);
+        if (reducedMotion) {
+          dotsGroupEl.style.setProperty('--dot-group-scale', '1');
+          dotsGroupEl.style.setProperty('--dot-group-opacity', '0.85');
+          for (let i = 0; i < dotEls.length; i++) {
+            dotEls[i].style.setProperty('--dot-opacity', '0.85');
+            dotEls[i].style.setProperty('--dot-glow', '0');
+          }
+        } else {
+          const grp = dotGroup(elapsed, interludeDur);
+          dotsGroupEl.style.setProperty('--dot-group-scale', grp.scale.toFixed(4));
+          dotsGroupEl.style.setProperty('--dot-group-opacity', grp.opacity.toFixed(4));
+          for (let i = 0; i < dotEls.length; i++) {
+            const op = dotOpacity(elapsed, interludeDur, i, dotEls.length);
+            const litShare = Math.max(0, Math.min(1, (op - BLOOM.DOT_DIM) / (BLOOM.DOT_LIT - BLOOM.DOT_DIM)));
+            dotEls[i].style.setProperty('--dot-opacity', op.toFixed(4));
+            dotEls[i].style.setProperty('--dot-glow', (litShare * 0.55).toFixed(3));
+          }
+        }
+        return;
+      }
 
       if (leadN > 0) {
         applySpanSweep(leadEls, leadStarts, leadEnds, leadMetrics, t, reducedMotion, 1);
@@ -211,7 +242,7 @@ export function LyricsContent({ enabled = true, compact = false, result = null, 
       window.removeEventListener?.('resize', onResize);
       if (rafId) cancelAnimationFrame(rafId);
     };
-  }, [activeLineObj, activeWordTokens, activeBgGroups, wordBloomActive, hasActiveBgAnimation, lyricsGlow, isPlaying, audioRef, currentTime, duration]);
+  }, [activeLineObj, activeIsInterlude, activeWordTokens, activeBgGroups, wordBloomActive, hasActiveBgAnimation, lyricsGlow, isPlaying, audioRef, currentTime, duration]);
 
   return (
     <div
@@ -228,6 +259,23 @@ export function LyricsContent({ enabled = true, compact = false, result = null, 
             {data.synced ? data.lines.map((line, index) => {
               const isActive = index === active;
               const dist = active >= 0 ? Math.min(Math.abs(index - active), 5) : 0;
+              if (line.isInterlude) {
+                return (
+                  <div
+                    key={index}
+                    ref={isActive ? activeLine : null}
+                    aria-hidden={!isActive ? 'true' : undefined}
+                    aria-label={isActive ? 'Instrumental interlude' : undefined}
+                    className={`lyrics-line is-interlude ${isActive ? 'is-active' : ''}`}
+                  >
+                    <div className="lyrics-dots">
+                      <span className="lyrics-dot" />
+                      <span className="lyrics-dot" />
+                      <span className="lyrics-dot" />
+                    </div>
+                  </div>
+                );
+              }
               return (
                 <div
                   key={index}
@@ -268,9 +316,9 @@ export function LyricsContent({ enabled = true, compact = false, result = null, 
                 </div>
               );
             }) : <p className="lyrics-plain">{data.text}</p>}
-            {!compact && data.attribution && (data.attribution.songWriters?.length > 0 || data.attribution.provider === 'spicy_lyrics') && (
+            {!compact && (
               <footer className="lyrics-credits">
-                {data.attribution.songWriters?.length > 0 && (
+                {data.attribution?.songWriters?.length > 0 && (
                   <p className="lyrics-writers">Written by {data.attribution.songWriters.join(', ')}</p>
                 )}
                 <div className="lyrics-credits-source"><LyricsSource data={data} /></div>

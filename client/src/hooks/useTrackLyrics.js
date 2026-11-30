@@ -1,6 +1,6 @@
 import { useEffect, useState, useRef } from 'react';
 import { api, onTrackUpdated, onLyricsSettingsChanged } from '../api.js';
-import { parseLrc, parseEnhancedLrcWords, parseRichLines } from '../utils/lyrics.js';
+import { parseLrc, parseEnhancedLrcWords, parseRichLines, insertInterludes } from '../utils/lyrics.js';
 
 const cache = new Map();
 onTrackUpdated(id => { cache.delete(id); });
@@ -36,13 +36,24 @@ export function useTrackLyrics(track, enabled) {
         if (controller.signal.aborted) return;
         const text = typeof response.lyrics === 'string' ? response.lyrics : '';
         const rich = response.synced ? parseRichLines(response.richLines, track.duration) : null;
-        const lines = rich ? rich.lines : (response.synced ? parseLrc(text, track.duration) : []);
+        const rawLines = rich ? rich.lines : (response.synced ? parseLrc(text, track.duration) : []);
         const enhancedSource = typeof response.enhancedLyrics === 'string' && response.enhancedLyrics.trim()
           ? response.enhancedLyrics
           : text;
         const wordLines = rich
           ? rich.wordLines
           : (response.synced ? parseEnhancedLrcWords(enhancedSource, track.duration) : null);
+        // Attach true vocal end timestamps from enhanced LRC (e.g. lrc.red) so interlude dots detect mid-song breaks.
+        const linesWithVocalEnds = (!rich && wordLines)
+          ? rawLines.map((line) => {
+              const tokens = wordLines.get(line.startMs);
+              const lastWord = tokens ? [...tokens].reverse().find((t) => t.isWord) : null;
+              return lastWord && lastWord.endMs > line.startMs && lastWord.endMs < line.endMs
+                ? { ...line, vocalEndMs: lastWord.endMs }
+                : line;
+            })
+          : rawLines;
+        const lines = response.synced ? insertInterludes(linesWithVocalEnds) : [];
         if (!(lines.length ? lines.some(line => line.text.trim()) : text.trim())) {
           setResult({ trackId: id, loading: false, data: { notFound: true } });
           return;

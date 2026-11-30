@@ -3,15 +3,9 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { pickMotionUrl } from '../src/hooks/useMotionCover.js';
 import { kawarpBlurRgba, KawarpClock, KAWARP_BLUR_SIZE } from '../src/utils/kawarp.js';
-import { parseEnhancedLrcWords, parseRichLines, groupWordTokens } from '../src/utils/lyrics.js';
-import { SpicyPlaybackClock, sweepEdges, gradientPosition, wipeStops, bloomLift } from '../src/utils/spicyBloom.js';
-import {
-  clampCrossfade,
-  consumeReloadResume,
-  effectiveCrossfadeSeconds,
-  equalPowerGains,
-  writeReloadResume,
-} from '../src/utils/playback.js';
+import { parseEnhancedLrcWords, parseRichLines, groupWordTokens, insertInterludes } from '../src/utils/lyrics.js';
+import { SpicyPlaybackClock, sweepEdges, gradientPosition, wipeStops, bloomLift, dotOpacity, dotGroup } from '../src/utils/spicyBloom.js';
+import { gaplessLookaheadSec } from '../src/utils/playback.js';
 
 test('pickMotionUrl selects square/tall variants with clean fallbacks', () => {
   assert.equal(pickMotionUrl(null, 'square'), null);
@@ -188,26 +182,40 @@ test('parseRichLines and groupWordTokens preserve syllable partOfWord grouping, 
   assert.deepEqual(groups[2].tokens.map(t => t.text), ['ro', 'mance']);
 });
 
-test('equalPowerGains, crossfade guards, and F5 reload-resume tokens behave deterministically', () => {
-  assert.equal(clampCrossfade(-5), 0);
-  assert.equal(clampCrossfade(99), 12);
-  assert.equal(effectiveCrossfadeSeconds(6, 10), 0); // short skit skips crossfade
-  assert.equal(effectiveCrossfadeSeconds(6, 120), 6);
+test('insertInterludes, BloomMotion dotOpacity/dotGroup and gaplessLookaheadSec match Spicy Lyrics physics', () => {
+  const withGaps = insertInterludes([
+    { startMs: 4500, endMs: 9000, vocalEndMs: 6500, text: 'First verse' },
+    { startMs: 11000, endMs: 13000, vocalEndMs: 12000, text: 'After break' },
+    { startMs: 13500, endMs: 15000, vocalEndMs: 14500, text: 'Short gap follows' },
+  ]);
+  // Intro (0..4500) + First verse (4500..6500) + Mid-song interlude (6500..11000) + After break + Short gap (no interlude <3s)
+  assert.equal(withGaps.length, 5);
+  assert.equal(withGaps[0].isInterlude, true);
+  assert.equal(withGaps[0].startMs, 0);
+  assert.equal(withGaps[0].endMs, 4500);
+  assert.equal(withGaps[1].endMs, 6500);
+  assert.equal(withGaps[2].isInterlude, true);
+  assert.equal(withGaps[2].startMs, 6500);
+  assert.equal(withGaps[2].endMs, 11000);
+  assert.equal(withGaps[3].isInterlude, undefined);
+  assert.equal(withGaps[4].isInterlude, undefined);
 
-  const mid = equalPowerGains(0.5);
-  // Constant perceived power: sin^2 + cos^2 == 1
-  assert.ok(Math.abs(mid.inGain * mid.inGain + mid.outGain * mid.outGain - 1) < 1e-6);
+  // Dot opacity ramps smoothly per dot and group swells then shrinks at exit
+  const dur = 6000;
+  assert.equal(dotOpacity(0, dur, 0), 0);
+  const d0Mid = dotOpacity(1800, dur, 0);
+  const d2Early = dotOpacity(400, dur, 2);
+  assert.ok(d0Mid > 0.5 && d0Mid <= 0.95);
+  assert.ok(d2Early < d0Mid);
 
-  writeReloadResume('alice', 42, 37.45, 10000);
-  // Non-reload navigation consumes and ignores token
-  assert.equal(consumeReloadResume('alice', 42, { isReload: false, now: 11000 }), null);
+  const breathing = dotGroup(2000, dur);
+  assert.ok(breathing.scale >= 1.0 && breathing.scale <= 1.21);
+  assert.equal(breathing.opacity, 1);
 
-  writeReloadResume('alice', 42, 37.45, 10000);
-  // Valid reload within TTL restores exact position once
-  assert.equal(consumeReloadResume('alice', 42, { isReload: true, now: 12000 }), 37.45);
-  assert.equal(consumeReloadResume('alice', 42, { isReload: true, now: 12100 }), null);
+  const exiting = dotGroup(dur - 450, dur);
+  assert.ok(exiting.opacity < 1);
 
-  writeReloadResume('alice', 42, 37.45, 10000);
-  // Expired token (>15s) is ignored
-  assert.equal(consumeReloadResume('alice', 42, { isReload: true, now: 30000 }), null);
+  assert.equal(gaplessLookaheadSec(null), 0.035);
+  assert.ok(gaplessLookaheadSec({ baseLatency: 0.01, outputLatency: 0.02 }) >= 0.02);
+  assert.ok(gaplessLookaheadSec({ baseLatency: 0.5, outputLatency: 0.5 }) <= 0.065);
 });

@@ -217,6 +217,7 @@ export function parseRichLines(richLines, duration = 0) {
     }
 
     const line = { startMs, endMs, text: raw.text };
+    if (rawEndMs !== null) line.vocalEndMs = rawEndMs;
     if (raw.opposite === true) line.opposite = true;
     if (background) line.background = background;
     if (wordTokens) line.wordTokens = wordTokens;
@@ -225,6 +226,52 @@ export function parseRichLines(richLines, duration = 0) {
 
   if (lines.length === 0) return null;
   return { lines, wordLines: hasWords ? wordLines : null };
+}
+
+export const INTERLUDE_THRESHOLD_MS = 3000;
+
+/**
+ * Synthesizes musical interlude dot rows (`isInterlude: true`) matching Spicy Lyrics's
+ * LyricsTimelineBuilder:
+ * - Intro pause >= 3000ms before the first vocal line.
+ * - Gaps >= 3000ms between a line's true vocal end (`vocalEndMs`) and the next vocal line.
+ * - Explicit empty LRC break lines lasting >= 3000ms.
+ * Short gaps (< 3000ms) keep the preceding line highlighted smoothly without inserting dots.
+ */
+export function insertInterludes(lines, thresholdMs = INTERLUDE_THRESHOLD_MS) {
+  if (!Array.isArray(lines) || lines.length === 0) return [];
+  const timeline = [];
+  let prevVocal = null;
+
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i];
+    const hasText = Boolean(line.text && line.text.trim());
+
+    if (!hasText) {
+      const gapDur = Number.isFinite(line.endMs) ? line.endMs - line.startMs : 0;
+      if (gapDur >= thresholdMs) {
+        timeline.push({ startMs: line.startMs, endMs: line.endMs, text: '', isInterlude: true });
+      }
+      continue;
+    }
+
+    if (prevVocal === null) {
+      if (line.startMs >= thresholdMs) {
+        timeline.push({ startMs: 0, endMs: line.startMs, text: '', isInterlude: true });
+      }
+    } else if (Number.isFinite(prevVocal.vocalEndMs) && line.startMs - prevVocal.vocalEndMs >= thresholdMs) {
+      const last = timeline[timeline.length - 1];
+      if (last === prevVocal) {
+        timeline[timeline.length - 1] = { ...prevVocal, endMs: prevVocal.vocalEndMs };
+      }
+      timeline.push({ startMs: prevVocal.vocalEndMs, endMs: line.startMs, text: '', isInterlude: true });
+    }
+
+    timeline.push(line);
+    prevVocal = line;
+  }
+
+  return timeline;
 }
 
 /**

@@ -164,6 +164,9 @@ test('lyrics modal renders conditional Spicy Lyrics attribution for community vs
   try {
     await React.act(async () => { view.player().playTrack(track(6501)); view.player().setIsLyricsOpen(true); });
     await flushAsync();
+    // Attribution appears only in the footer at the end of lyrics, not in the top-left header corner.
+    const topCorner = view.container.find(el => el.className === 'full-player-source');
+    assert.equal(topCorner.textContent, '');
     assert.ok(view.container.find(el => el.tagName === 'A' && el.textContent === 'Spicy Lyrics'));
     const makerLink = view.container.find(el => el.tagName === 'A' && el.textContent === 'Olaf');
     const uploaderLink = view.container.find(el => el.tagName === 'A' && el.textContent === 'onoff');
@@ -178,6 +181,23 @@ test('lyrics modal renders conditional Spicy Lyrics attribution for community vs
     assert.ok(view.container.textContent.includes('Lyrics via Apple Music'));
     assert.equal(view.container.textContent.includes('Uploaded by'), false);
     assert.equal(view.container.textContent.includes('Synced by'), false);
+  } finally { await view.unmount(); }
+});
+
+test('lyrics modal renders animated waiting dots on instrumental pauses >= 3s', async () => {
+  globalThis.fetch = async url => url.startsWith('/api/lyrics')
+    ? response('[00:05.00]First line after intro\n[00:09.00]Second line', 'lrclib', true)
+    : response('');
+  const view = await harness();
+  try {
+    await React.act(async () => { view.player().playTrack(track(6550)); view.player().setIsLyricsOpen(true); });
+    await flushAsync();
+    const audio = view.player().audioRef.current;
+    await React.act(async () => { audio.currentTime = 2.0; audio.dispatchEvent({ type: 'timeupdate' }); });
+    const interlude = view.container.find(el => el.className?.includes('is-interlude') && el.className?.includes('is-active'));
+    assert.ok(interlude);
+    const dots = interlude.findAll(el => el.className === 'lyrics-dot');
+    assert.equal(dots.length, 3);
   } finally { await view.unmount(); }
 });
 
