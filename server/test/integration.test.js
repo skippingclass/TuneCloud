@@ -468,6 +468,28 @@ test('PostgreSQL integration: session security, playlists, tags, scanner and pag
           else process.env.JWT_SECRET = origJwtEnv;
           setRuntimeJwtSecret(origJwtEnv || null);
         }
+
+        // Punctuation-insensitive and cross-field search ("mr kill myself" -> "Mr. Kill Myself", "dont" -> "Don't").
+        const punkArtistId = (await query("INSERT INTO artists (name) VALUES ('Sewerslvt') RETURNING id")).rows[0].id;
+        const punkAlbumId = (await query("INSERT INTO albums (title, artist_id) VALUES ('Draining Love Story', $1) RETURNING id", [punkArtistId])).rows[0].id;
+        const punkTrackFile = path.join(process.env.MUSIC_DIR, 'mr-kill-myself.mp3');
+        await fs.writeFile(punkTrackFile, Buffer.alloc(128));
+        await query(
+          `INSERT INTO tracks (file_path, file_name, title, artist_id, album_id, duration)
+           VALUES ($1, 'mr-kill-myself.mp3', 'Mr. Kill Myself', $2, $3, 250)`,
+          [punkTrackFile, punkArtistId, punkAlbumId]
+        );
+        const searchNoDot = await call('GET', '/api/search?q=mr%20kill%20myself', owner);
+        assert.equal(searchNoDot.statusCode, 200);
+        assert.ok(searchNoDot.json().tracks.some(t => t.title === 'Mr. Kill Myself'));
+
+        const searchCrossField = await call('GET', '/api/search?q=sewerslvt%20kill%20myself', owner);
+        assert.equal(searchCrossField.statusCode, 200);
+        assert.ok(searchCrossField.json().tracks.some(t => t.title === 'Mr. Kill Myself'));
+
+        const tracksFilterNoDot = await call('GET', '/api/tracks?q=mr%20kill', owner);
+        assert.equal(tracksFilterNoDot.statusCode, 200);
+        assert.ok(tracksFilterNoDot.json().tracks.some(t => t.title === 'Mr. Kill Myself'));
       } finally {
         globalThis.fetch = originalFetch;
         process.env.LRC_RED_CONTACT_EMAIL = originalContact;

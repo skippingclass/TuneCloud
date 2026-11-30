@@ -1,6 +1,7 @@
 import { query, transaction } from '../db.js';
 import { requireAuth } from '../auth.js';
 import { escapeLike } from '../paths.js';
+import { buildSearchPredicate, buildSearchRank } from '../search.js';
 import { fetchLrcRedLyrics } from '../lrc-red.js';
 import { fetchSpicyLyrics } from '../spicy-lyrics.js';
 import {
@@ -99,9 +100,9 @@ export default async function trackRoutes(fastify) {
     }
 
     if (typeof q === 'string' && q.trim()) {
-      params.push(`%${escapeLike(q.trim())}%`);
-      const n = params.length;
-      conditions.push(`(t.title ILIKE $${n} OR COALESCE(t.track_artist_credit, a.name) ILIKE $${n} OR al.title ILIKE $${n})`);
+      conditions.push(
+        buildSearchPredicate(['t.title', 'COALESCE(t.track_artist_credit, a.name)', 'al.title'], q.trim(), params)
+      );
     }
 
     const whereClause = conditions.length > 0 ? `WHERE ${conditions.join(' AND ')}` : '';
@@ -228,9 +229,7 @@ export default async function trackRoutes(fastify) {
     }
 
     if (typeof q === 'string' && q.trim()) {
-      params.push(`%${escapeLike(q.trim())}%`);
-      const n = params.length;
-      conditions.push(`(al.title ILIKE $${n} OR a.name ILIKE $${n})`);
+      conditions.push(buildSearchPredicate(['al.title', 'a.name'], q.trim(), params));
     }
 
     if (typeof genre === 'string' && genre.trim() && genre !== 'all') {
@@ -364,8 +363,7 @@ export default async function trackRoutes(fastify) {
     const params = [];
 
     if (typeof q === 'string' && q.trim()) {
-      params.push(`%${escapeLike(q.trim())}%`);
-      conditions.push(`a.name ILIKE $${params.length}`);
+      conditions.push(buildSearchPredicate(['a.name'], q.trim(), params));
     }
 
     const whereClause = `WHERE ${conditions.join(' AND ')}`;
@@ -585,8 +583,11 @@ export default async function trackRoutes(fastify) {
     if (!cleanQ) return { tracks: [], albums: [], artists: [] };
 
     const safeLimit = Math.min(Math.max(1, parseInt(limit, 10) || 30), 100);
-    const searchTerm = `%${escapeLike(cleanQ)}%`;
 
+    const trackParams = [];
+    const trackWhere = buildSearchPredicate(['t.title', 'a.name', 't.track_artist_credit', 'al.title'], cleanQ, trackParams);
+    const trackRank = buildSearchRank('t.title', cleanQ, trackParams);
+    trackParams.push(safeLimit);
     const tracks = await query(
       `SELECT t.id, t.title, t.file_name, t.duration, t.track_number, t.format,
               (t.missing_since IS NULL) AS available,
@@ -595,22 +596,32 @@ export default async function trackRoutes(fastify) {
        FROM tracks t
        LEFT JOIN artists a ON t.artist_id = a.id
        LEFT JOIN albums al ON t.album_id = al.id
-       WHERE (t.title ILIKE $1 OR a.name ILIKE $1 OR t.track_artist_credit ILIKE $1 OR al.title ILIKE $1)
+       WHERE ${trackWhere}
          AND t.missing_since IS NULL
-       LIMIT $2`,
-      [searchTerm, safeLimit]
+       ORDER BY ${trackRank}, t.title ASC, t.id ASC
+       LIMIT $${trackParams.length}`,
+      trackParams
     );
 
+    const albumParams = [];
+    const albumWhere = buildSearchPredicate(['al.title', 'a.name'], cleanQ, albumParams);
+    const albumRank = buildSearchRank('al.title', cleanQ, albumParams);
+    albumParams.push(safeLimit);
     const albums = await query(
       `SELECT ${ALBUM_PUBLIC_COLUMNS}, a.name as artist, al.artist_id
        FROM albums al
        LEFT JOIN artists a ON al.artist_id = a.id
-       WHERE (al.title ILIKE $1 OR a.name ILIKE $1)
+       WHERE ${albumWhere}
          AND EXISTS (SELECT 1 FROM tracks t WHERE t.album_id = al.id AND t.missing_since IS NULL)
-       LIMIT $2`,
-      [searchTerm, safeLimit]
+       ORDER BY ${albumRank}, al.title ASC, al.id ASC
+       LIMIT $${albumParams.length}`,
+      albumParams
     );
 
+    const artistParams = [];
+    const artistWhere = buildSearchPredicate(['a.name'], cleanQ, artistParams);
+    const artistRank = buildSearchRank('a.name', cleanQ, artistParams);
+    artistParams.push(safeLimit);
     const artists = await query(
       `SELECT a.*,
               COALESCE(ts.track_count, 0)::int as track_count,
@@ -637,11 +648,12 @@ export default async function trackRoutes(fastify) {
            AND EXISTS (SELECT 1 FROM tracks t WHERE t.album_id = al.id AND t.missing_since IS NULL)
          GROUP BY al.artist_id
        ) ac ON ac.artist_id = a.id
-       WHERE a.name ILIKE $1
+       WHERE ${artistWhere}
          AND a.name NOT LIKE '%,%'
          AND (COALESCE(ts.track_count, 0) > 0 OR COALESCE(ac.album_count, 0) > 0)
-       LIMIT $2`,
-      [searchTerm, safeLimit]
+       ORDER BY ${artistRank}, a.name ASC, a.id ASC
+       LIMIT $${artistParams.length}`,
+      artistParams
     );
 
     return {
@@ -694,9 +706,9 @@ export default async function trackRoutes(fastify) {
       const conditions = ['st.user_id = $1'];
       const params = [userId];
       if (typeof q === 'string' && q.trim()) {
-        params.push(`%${escapeLike(q.trim())}%`);
-        const n = params.length;
-        conditions.push(`(t.title ILIKE $${n} OR COALESCE(t.track_artist_credit, a.name) ILIKE $${n} OR al.title ILIKE $${n})`);
+        conditions.push(
+          buildSearchPredicate(['t.title', 'COALESCE(t.track_artist_credit, a.name)', 'al.title'], q.trim(), params)
+        );
       }
       const whereClause = `WHERE ${conditions.join(' AND ')}`;
       const sortCol = sort === 'title' ? `t.title ${sortDir}, t.id ASC` : `st.created_at ${sortDir}, t.id ASC`;
@@ -740,9 +752,7 @@ export default async function trackRoutes(fastify) {
       const conditions = ['sa.user_id = $1'];
       const params = [userId];
       if (typeof q === 'string' && q.trim()) {
-        params.push(`%${escapeLike(q.trim())}%`);
-        const n = params.length;
-        conditions.push(`(al.title ILIKE $${n} OR a.name ILIKE $${n})`);
+        conditions.push(buildSearchPredicate(['al.title', 'a.name'], q.trim(), params));
       }
       const whereClause = `WHERE ${conditions.join(' AND ')}`;
       const sortCol = sort === 'title' ? `al.title ${sortDir}, al.id ASC` : `sa.created_at ${sortDir}, al.id ASC`;
@@ -787,8 +797,7 @@ export default async function trackRoutes(fastify) {
       const conditions = ['sa.user_id = $1'];
       const params = [userId];
       if (typeof q === 'string' && q.trim()) {
-        params.push(`%${escapeLike(q.trim())}%`);
-        conditions.push(`a.name ILIKE $${params.length}`);
+        conditions.push(buildSearchPredicate(['a.name'], q.trim(), params));
       }
       const whereClause = `WHERE ${conditions.join(' AND ')}`;
       const sortCol = sort === 'name' ? `a.name ${sortDir}, a.id ASC` : `sa.created_at ${sortDir}, a.id ASC`;

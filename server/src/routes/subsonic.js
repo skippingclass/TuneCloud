@@ -5,6 +5,7 @@ import { query, transaction } from '../db.js';
 import { appendTracks, checkTracks, lockPlaylist, ids, badRequest } from '../services/playlists.js';
 import { authenticate } from '../subsonic/auth.js';
 import { isWithinRoot, escapeLike } from '../paths.js';
+import { buildSearchPredicate } from '../search.js';
 import { sendOk, sendError, ErrorCode, escapeXml } from '../subsonic/response.js';
 import {
   formatArtist,
@@ -1038,6 +1039,11 @@ export default async function subsonicRoutes(fastify) {
     const albumOffset = Math.max(parseInt(params.albumOffset, 10) || 0, 0);
     const songOffset = Math.max(parseInt(params.songOffset, 10) || 0, 0);
 
+    const artistParams = [req.subsonicUser.id];
+    const artistWhere = q ? buildSearchPredicate(['a.name'], q, artistParams) : 'TRUE';
+    artistParams.push(artistCount, artistOffset);
+    const artistLimitIdx = artistParams.length - 1;
+    const artistOffsetIdx = artistParams.length;
     const artistPromise = artistCount > 0
       ? query(
           `SELECT a.id, a.name, a.musicbrainz_id,
@@ -1047,9 +1053,9 @@ export default async function subsonicRoutes(fastify) {
                   ur.rating AS user_rating
            FROM artists a
            LEFT JOIN albums al ON (al.artist_id = a.id OR EXISTS (SELECT 1 FROM track_credits c JOIN tracks member ON member.id=c.track_id WHERE c.artist_id=a.id AND member.album_id=al.id AND member.missing_since IS NULL)) AND EXISTS (SELECT 1 FROM tracks tr WHERE tr.album_id = al.id AND tr.missing_since IS NULL)
-           LEFT JOIN user_starred_artists sa ON sa.artist_id = a.id AND sa.user_id = $2
-           LEFT JOIN user_ratings ur ON ur.entity_type = 'artist' AND ur.entity_id = a.id AND ur.user_id = $2
-           WHERE ($1 = '%' OR a.name ILIKE $1)
+           LEFT JOIN user_starred_artists sa ON sa.artist_id = a.id AND sa.user_id = $1
+           LEFT JOIN user_ratings ur ON ur.entity_type = 'artist' AND ur.entity_id = a.id AND ur.user_id = $1
+           WHERE ${artistWhere}
              AND (
                EXISTS (SELECT 1 FROM tracks tr WHERE tr.artist_id = a.id AND tr.missing_since IS NULL)
                OR EXISTS (SELECT 1 FROM track_credits c JOIN tracks tr ON tr.id=c.track_id WHERE c.artist_id=a.id AND tr.missing_since IS NULL)
@@ -1057,31 +1063,41 @@ export default async function subsonicRoutes(fastify) {
              )
            GROUP BY a.id, a.name, sa.created_at, ur.rating
            ORDER BY a.name ASC, a.id ASC
-           LIMIT $3 OFFSET $4`,
-          [pattern, req.subsonicUser.id, artistCount, artistOffset]
+           LIMIT $${artistLimitIdx} OFFSET $${artistOffsetIdx}`,
+          artistParams
         )
       : Promise.resolve({ rows: [] });
 
+    const albumParams = [];
+    const albumWhere = q ? buildSearchPredicate(['al.title', 'a.name'], q, albumParams) : 'TRUE';
+    albumParams.push(albumCount, albumOffset);
+    const albumLimitIdx = albumParams.length - 1;
+    const albumOffsetIdx = albumParams.length;
     const albumPromise = albumCount > 0
       ? query(
           `${albumSelectSql(req.subsonicUser.id)}
-           WHERE ($1 = '%' OR al.title ILIKE $1 OR a.name ILIKE $1)
+           WHERE ${albumWhere}
              AND EXISTS (SELECT 1 FROM tracks tr WHERE tr.album_id = al.id AND tr.missing_since IS NULL)
            ${ALBUM_GROUP}, sa.created_at, ur.rating
            ORDER BY al.title ASC, al.id ASC
-           LIMIT $2 OFFSET $3`,
-          [pattern, albumCount, albumOffset]
+           LIMIT $${albumLimitIdx} OFFSET $${albumOffsetIdx}`,
+          albumParams
         )
       : Promise.resolve({ rows: [] });
 
+    const songParams = [];
+    const songWhere = q ? buildSearchPredicate(['t.title', 'al.title', 'a.name', 't.track_artist_credit'], q, songParams) : 'TRUE';
+    songParams.push(songCount, songOffset);
+    const songLimitIdx = songParams.length - 1;
+    const songOffsetIdx = songParams.length;
     const songPromise = songCount > 0
       ? query(
           `${songSelectSql(req.subsonicUser.id)}
-           WHERE ($1 = '%' OR t.title ILIKE $1 OR al.title ILIKE $1 OR a.name ILIKE $1 OR t.track_artist_credit ILIKE $1)
+           WHERE ${songWhere}
              AND t.missing_since IS NULL
            ORDER BY t.title ASC, t.id ASC
-           LIMIT $2 OFFSET $3`,
-          [pattern, songCount, songOffset]
+           LIMIT $${songLimitIdx} OFFSET $${songOffsetIdx}`,
+          songParams
         )
       : Promise.resolve({ rows: [] });
 

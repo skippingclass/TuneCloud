@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { X, Maximize2, Minimize2, Volume2, VolumeX, ListMusic, Heart } from 'lucide-react';
 import { useDialog } from '../../hooks/useDialog.js';
 import { usePlayer } from '../../context/PlayerContext.jsx';
@@ -19,11 +19,55 @@ export function LyricsModal({ onGoToAlbum, onGoToArtist }) {
   const coverUrl = currentTrack?.cover_path ? api.coverUrl(currentTrack.cover_path) : null;
   const [fullscreen, setFullscreen] = useState(false);
   const [mobile, setMobile] = useState(() => window.innerWidth < 768);
+  const artRef = useRef(null);
+  const prevArtRectRef = useRef(null);
   useEffect(() => {
     const resize = () => setMobile(window.innerWidth < 768);
     window.addEventListener('resize', resize);
     return () => window.removeEventListener('resize', resize);
   }, []);
+  const switchView = (nextView) => {
+    if (nextView === playerView) return;
+    const artEl = artRef.current;
+    if (artEl && typeof artEl.getBoundingClientRect === 'function') {
+      const rect = artEl.getBoundingClientRect();
+      if (rect.width > 0 && rect.height > 0) prevArtRectRef.current = rect;
+    }
+    setPlayerView(nextView);
+  };
+  useLayoutEffect(() => {
+    const prevRect = prevArtRectRef.current;
+    prevArtRectRef.current = null;
+    const artEl = artRef.current;
+    if (!prevRect || !artEl || mobile || !isLyricsOpen) return;
+    if (window.matchMedia?.('(prefers-reduced-motion: reduce)').matches) return;
+    const nextRect = artEl.getBoundingClientRect();
+    if (nextRect.width <= 0 || nextRect.height <= 0) return;
+    const dx = (prevRect.left + prevRect.width / 2) - (nextRect.left + nextRect.width / 2);
+    const dy = (prevRect.top + prevRect.height / 2) - (nextRect.top + nextRect.height / 2);
+    const scale = prevRect.width / nextRect.width;
+    if (Math.abs(dx) < 1 && Math.abs(dy) < 1 && Math.abs(scale - 1) < 0.005) return;
+    artEl.style.transition = 'none';
+    artEl.style.transform = `translate3d(${dx.toFixed(1)}px, ${dy.toFixed(1)}px, 0) scale(${scale.toFixed(4)})`;
+    void artEl.getBoundingClientRect();
+    let rafId = 0;
+    const clear = () => {
+      artEl.style.transition = '';
+      artEl.style.transform = '';
+    };
+    const run = () => {
+      artEl.style.transition = 'transform 460ms cubic-bezier(.22, 1, .36, 1)';
+      artEl.style.transform = 'translate3d(0, 0, 0) scale(1)';
+    };
+    if (typeof requestAnimationFrame === 'function') rafId = requestAnimationFrame(run);
+    else run();
+    const timer = setTimeout(clear, 500);
+    return () => {
+      if (rafId && typeof cancelAnimationFrame === 'function') cancelAnimationFrame(rafId);
+      clearTimeout(timer);
+      clear();
+    };
+  }, [playerView, isLyricsOpen, mobile]);
   const close = () => {
     if (document.fullscreenElement === dialog.current) document.exitFullscreen?.().catch(() => {});
     setIsLyricsOpen(false);
@@ -69,16 +113,16 @@ export function LyricsModal({ onGoToAlbum, onGoToArtist }) {
     <KawarpAmbience coverUrl={coverUrl} isPlaying={isPlaying} variant="full" className="full-player-ambience" />
     <header className="full-player-header">
       <div className="full-player-source" />
-      <div className="player-view-switch" role="group" aria-label="Player view">
-        <button data-autofocus={playerView === 'artwork' ? true : undefined} onClick={() => setPlayerView('artwork')} aria-pressed={playerView === 'artwork'}>Artwork</button>
-        <button data-autofocus={playerView === 'lyrics' ? true : undefined} onClick={() => setPlayerView('lyrics')} aria-pressed={playerView === 'lyrics'}>Lyrics</button>
+      <div className={`player-view-switch ${playerView === 'lyrics' ? 'is-lyrics' : 'is-artwork'}`} role="group" aria-label="Player view">
+        <button data-autofocus={playerView === 'artwork' ? true : undefined} onClick={() => switchView('artwork')} aria-pressed={playerView === 'artwork'}>Artwork</button>
+        <button data-autofocus={playerView === 'lyrics' ? true : undefined} onClick={() => switchView('lyrics')} aria-pressed={playerView === 'lyrics'}>Lyrics</button>
       </div>
       <div><button className="player-icon" onClick={toggleFullscreen} aria-label={fullscreen ? 'Exit fullscreen' : 'Enter fullscreen'} title="Fullscreen (F)">
         {fullscreen ? <Minimize2 size={19} /> : <Maximize2 size={19} />}</button>
         <button className="player-icon" onClick={close} aria-label="Close player view"><X size={22} /></button></div>
     </header>
     <main className="full-player-main">
-      <div className="full-player-art">
+      <div className="full-player-art" ref={artRef}>
         <div className="full-player-cover">
           <PlaybackArtwork />
           {!mobile && <div className="full-player-cover-controls" aria-label="Playback controls">
