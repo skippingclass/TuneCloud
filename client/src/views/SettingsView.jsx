@@ -4,12 +4,20 @@ import { LastfmSettings } from '../components/common/LastfmSettings.jsx';
 import { LyricsSourcesSettings } from '../components/common/LyricsSourcesSettings.jsx';
 import { PwaSettings } from '../components/common/PwaSettings.jsx';
 import { APPEARANCE_DEFAULTS, useTheme } from '../context/ThemeContext.jsx';
+import { useOptionalPlayer } from '../context/PlayerContext.jsx';
 
 const RADIUS_PRESETS = [
   { label: 'Sharp', value: 0 },
   { label: 'Subtle', value: 8 },
   { label: 'Rounded', value: 16 },
   { label: 'Soft', value: 26 },
+];
+
+const CROSSFADE_PRESETS = [
+  { label: 'Gapless', value: 0 },
+  { label: '3s', value: 3 },
+  { label: '6s', value: 6 },
+  { label: '10s', value: 10 },
 ];
 
 function sliderProgress(value, min, max) {
@@ -37,6 +45,7 @@ export function SettingsView({ user, onScanComplete }) {
     setLyricsGlow,
     resetAppearance,
   } = useTheme();
+  const player = useOptionalPlayer();
   const { scanning, progress, connectionLost, startScan } = useLibraryScan(onScanComplete);
   const total = progress?.toProcess || progress?.total || 0;
   const percentage = progress?.phase === 'processing' && total > 0 ? Math.round((progress.processed || 0) / total * 100)
@@ -193,6 +202,45 @@ export function SettingsView({ user, onScanComplete }) {
                 <span />
               </span>
             </label>
+
+            {player && (
+              <div className="settings-slider-field" style={{ marginTop: '14px' }}>
+                <div className="appearance-slider-header">
+                  <label htmlFor="crossfade-slider">Track transitions</label>
+                  <div className="appearance-preset-chips">
+                    {CROSSFADE_PRESETS.map(p => (
+                      <button
+                        key={p.value}
+                        type="button"
+                        className={`appearance-chip ${player.crossfade === p.value ? 'is-active' : ''}`}
+                        onClick={() => player.setCrossfade(p.value)}
+                      >
+                        {p.label}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+                <div className="settings-slider-row">
+                  <input
+                    id="crossfade-slider"
+                    type="range"
+                    className="settings-slider"
+                    min={0}
+                    max={12}
+                    step={1}
+                    value={player.crossfade}
+                    style={{ '--slider-progress': sliderProgress(player.crossfade, 0, 12) }}
+                    onChange={e => player.setCrossfade(Number(e.target.value))}
+                  />
+                  <output htmlFor="crossfade-slider">{player.crossfade === 0 ? '0s' : `${player.crossfade}s`}</output>
+                </div>
+                <span className="settings-option-description">
+                  {player.crossfade === 0
+                    ? 'Preloads the next track for instant 0ms gapless playback.'
+                    : `Equal-power ${player.crossfade}s crossfade between tracks.`}
+                </span>
+              </div>
+            )}
 
             {isCustomAppearance && (
               <div className="appearance-reset-row">

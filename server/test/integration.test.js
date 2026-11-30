@@ -449,6 +449,25 @@ test('PostgreSQL integration: session security, playlists, tags, scanner and pag
             { id: 'lrclib', enabled: true },
           ],
         });
+
+        // Auto-generated JWT_SECRET persists in app_secrets when env JWT_SECRET is omitted.
+        const { ensureJwtSecret, setRuntimeJwtSecret, signToken, verifyToken } = await import('../src/auth.js');
+        const origJwtEnv = process.env.JWT_SECRET;
+        try {
+          delete process.env.JWT_SECRET;
+          setRuntimeJwtSecret(null);
+          const firstSecret = await ensureJwtSecret();
+          assert.match(firstSecret, /^[0-9a-f]{64}$/);
+          setRuntimeJwtSecret(null);
+          const secondSecret = await ensureJwtSecret();
+          assert.equal(secondSecret, firstSecret);
+          const tok = signToken({ id: 1, auth_version: 0 });
+          assert.equal(verifyToken(tok).id, 1);
+        } finally {
+          if (origJwtEnv === undefined) delete process.env.JWT_SECRET;
+          else process.env.JWT_SECRET = origJwtEnv;
+          setRuntimeJwtSecret(origJwtEnv || null);
+        }
       } finally {
         globalThis.fetch = originalFetch;
         process.env.LRC_RED_CONTACT_EMAIL = originalContact;

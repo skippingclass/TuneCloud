@@ -5,24 +5,75 @@ import 'dotenv/config';
 import { query } from './db.js';
 
 const SALT_ROUNDS = 10;
-const JWT_SECRET = process.env.JWT_SECRET || 'change-me-in-production';
-const LEGACY_KEY = crypto.scryptSync(JWT_SECRET, 'subsonic-salt-key', 32);
-// One account/password for web and Subsonic. An independent encryption key is optional.
-const ENC_KEY = process.env.SUBSONIC_ENCRYPTION_KEY
-  ? crypto.scryptSync(process.env.SUBSONIC_ENCRYPTION_KEY, 'subsonic-salt-key', 32) : LEGACY_KEY;
 const COOKIE_NAME = 'tunecloud-stream';
 const TOKEN_TTL = 7 * 24 * 60 * 60;
 
+let runtimeJwtSecret = null;
+let cachedJwtForKey = null;
+let cachedLegacyKey = null;
+let cachedSubsonicEnv = null;
+let cachedEncKey = null;
+
+export function getJwtSecret() {
+  return runtimeJwtSecret || process.env.JWT_SECRET || 'change-me-in-production';
+}
+
+export function setRuntimeJwtSecret(secret) {
+  runtimeJwtSecret = typeof secret === 'string' && secret.trim() ? secret.trim() : null;
+}
+
+// Auto-generate and persist a strong random JWT secret in PostgreSQL when JWT_SECRET is omitted.
+export async function ensureJwtSecret() {
+  const configured = (process.env.JWT_SECRET || '').trim();
+  if (configured) {
+    setRuntimeJwtSecret(configured);
+    return configured;
+  }
+  const generated = crypto.randomBytes(32).toString('hex');
+  await query(
+    `INSERT INTO app_secrets (key, value) VALUES ('jwt_secret', $1) ON CONFLICT (key) DO NOTHING`,
+    [generated]
+  );
+  const { rows } = await query(`SELECT value FROM app_secrets WHERE key = 'jwt_secret'`);
+  const secret = rows[0]?.value || generated;
+  setRuntimeJwtSecret(secret);
+  console.log('JWT_SECRET not set — using auto-generated secret persisted in database');
+  return secret;
+}
+
+function getLegacyKey() {
+  const secret = getJwtSecret();
+  if (cachedJwtForKey !== secret || !cachedLegacyKey) {
+    cachedJwtForKey = secret;
+    cachedLegacyKey = crypto.scryptSync(secret, 'subsonic-salt-key', 32);
+  }
+  return cachedLegacyKey;
+}
+
+// One account/password for web and Subsonic. An independent encryption key is optional.
+function getEncKey() {
+  const subsonicEnv = process.env.SUBSONIC_ENCRYPTION_KEY || '';
+  if (!subsonicEnv) return getLegacyKey();
+  if (cachedSubsonicEnv !== subsonicEnv || !cachedEncKey) {
+    cachedSubsonicEnv = subsonicEnv;
+    cachedEncKey = crypto.scryptSync(subsonicEnv, 'subsonic-salt-key', 32);
+  }
+  return cachedEncKey;
+}
+
 export function encryptSubsonicSecret(plaintext) {
   const iv = crypto.randomBytes(12);
-  const cipher = crypto.createCipheriv('aes-256-gcm', ENC_KEY, iv);
+  const cipher = crypto.createCipheriv('aes-256-gcm', getEncKey(), iv);
   const enc = Buffer.concat([cipher.update(plaintext, 'utf8'), cipher.final()]);
   return `${iv.toString('hex')}:${cipher.getAuthTag().toString('hex')}:${enc.toString('hex')}`;
 }
 
 export function decryptSubsonicSecret(encryptedStr) {
   if (typeof encryptedStr !== 'string') return null;
-  for (const key of [ENC_KEY, LEGACY_KEY]) {
+  const encKey = getEncKey();
+  const legacyKey = getLegacyKey();
+  const keys = encKey === legacyKey ? [encKey] : [encKey, legacyKey];
+  for (const key of keys) {
     try {
       const [iv, tag, data] = encryptedStr.split(':').map(s => Buffer.from(s, 'hex'));
       const decipher = crypto.createDecipheriv('aes-256-gcm', key, iv);
@@ -51,12 +102,12 @@ export function hashPassword(password) { return bcrypt.hash(password, SALT_ROUND
 export function verifyPassword(password, hash) { return bcrypt.compare(password, hash); }
 
 function createToken(user, kind) {
-  return jwt.sign({ id: user.id, version: user.auth_version, kind }, JWT_SECRET,
+  return jwt.sign({ id: user.id, version: user.auth_version, kind }, getJwtSecret(),
     { expiresIn: TOKEN_TTL, algorithm: 'HS256' });
 }
 export function signToken(user) { return createToken(user, 'access'); }
 export function verifyToken(token, kind = 'access') {
-  const payload = jwt.verify(token, JWT_SECRET, { algorithms: ['HS256'] });
+  const payload = jwt.verify(token, getJwtSecret(), { algorithms: ['HS256'] });
   if (payload.kind !== kind || !Number.isInteger(payload.id) || !Number.isInteger(payload.version)) {
     throw new Error('Invalid session');
   }

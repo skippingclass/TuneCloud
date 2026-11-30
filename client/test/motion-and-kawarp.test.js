@@ -5,6 +5,13 @@ import { pickMotionUrl } from '../src/hooks/useMotionCover.js';
 import { kawarpBlurRgba, KawarpClock, KAWARP_BLUR_SIZE } from '../src/utils/kawarp.js';
 import { parseEnhancedLrcWords, parseRichLines, groupWordTokens } from '../src/utils/lyrics.js';
 import { SpicyPlaybackClock, sweepEdges, gradientPosition, wipeStops, bloomLift } from '../src/utils/spicyBloom.js';
+import {
+  clampCrossfade,
+  consumeReloadResume,
+  effectiveCrossfadeSeconds,
+  equalPowerGains,
+  writeReloadResume,
+} from '../src/utils/playback.js';
 
 test('pickMotionUrl selects square/tall variants with clean fallbacks', () => {
   assert.equal(pickMotionUrl(null, 'square'), null);
@@ -179,4 +186,28 @@ test('parseRichLines and groupWordTokens preserve syllable partOfWord grouping, 
   assert.equal(groups[1].type, 'space');
   assert.equal(groups[2].type, 'group');
   assert.deepEqual(groups[2].tokens.map(t => t.text), ['ro', 'mance']);
+});
+
+test('equalPowerGains, crossfade guards, and F5 reload-resume tokens behave deterministically', () => {
+  assert.equal(clampCrossfade(-5), 0);
+  assert.equal(clampCrossfade(99), 12);
+  assert.equal(effectiveCrossfadeSeconds(6, 10), 0); // short skit skips crossfade
+  assert.equal(effectiveCrossfadeSeconds(6, 120), 6);
+
+  const mid = equalPowerGains(0.5);
+  // Constant perceived power: sin^2 + cos^2 == 1
+  assert.ok(Math.abs(mid.inGain * mid.inGain + mid.outGain * mid.outGain - 1) < 1e-6);
+
+  writeReloadResume('alice', 42, 37.45, 10000);
+  // Non-reload navigation consumes and ignores token
+  assert.equal(consumeReloadResume('alice', 42, { isReload: false, now: 11000 }), null);
+
+  writeReloadResume('alice', 42, 37.45, 10000);
+  // Valid reload within TTL restores exact position once
+  assert.equal(consumeReloadResume('alice', 42, { isReload: true, now: 12000 }), 37.45);
+  assert.equal(consumeReloadResume('alice', 42, { isReload: true, now: 12100 }), null);
+
+  writeReloadResume('alice', 42, 37.45, 10000);
+  // Expired token (>15s) is ignored
+  assert.equal(consumeReloadResume('alice', 42, { isReload: true, now: 30000 }), null);
 });

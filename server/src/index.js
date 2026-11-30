@@ -8,7 +8,7 @@ import fs from 'fs';
 import pool, { initDb, query } from './db.js';
 import { initCoversDir } from './cover.js';
 import { setupCustomMetrics } from './metrics.js';
-import { hashPassword, verifyPassword, encryptSubsonicSecret, decryptSubsonicSecret, migrateSubsonicEncryption } from './auth.js';
+import { hashPassword, verifyPassword, encryptSubsonicSecret, decryptSubsonicSecret, migrateSubsonicEncryption, ensureJwtSecret } from './auth.js';
 import path from 'path';
 import { fileURLToPath } from 'url';
 import 'dotenv/config';
@@ -161,8 +161,12 @@ export async function buildApp() {
 }
 
 async function main() {
-  validateSecurityConfig();
+  if ((process.env.JWT_SECRET || '').trim()) {
+    validateSecurityConfig();
+  }
   await initDb();
+  const jwtSecret = await ensureJwtSecret();
+  validateSecurityConfig({ ...process.env, JWT_SECRET: jwtSecret });
   await migrateSubsonicEncryption();
   await initCoversDir();
   await seedAdmin();
