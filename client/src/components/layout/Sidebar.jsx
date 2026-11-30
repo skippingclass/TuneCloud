@@ -1,3 +1,4 @@
+import { useLayoutEffect, useRef, useState } from 'react';
 import { useLibraryScan } from '../../hooks/useLibraryScan.js';
 import {
   Home,
@@ -46,6 +47,30 @@ export function Sidebar({
 
   const handleRescan = () => startScan();
 
+  const mainNavRef = useRef(null);
+  const mainBtnRefs = useRef(new Map());
+  const [mainPill, setMainPill] = useState({ visible: false, top: 0, height: 36, ready: false });
+
+  const bottomNavRef = useRef(null);
+  const bottomBtnRefs = useRef(new Map());
+  const [bottomPill, setBottomPill] = useState({ visible: false, top: 0, height: 34, ready: false });
+
+  useLayoutEffect(() => {
+    const updatePill = (containerEl, btnMap, setPill) => {
+      const btn = btnMap.get(activeView);
+      if (!containerEl || !btn || typeof btn.offsetTop !== 'number') {
+        setPill((prev) => (prev.visible ? { ...prev, visible: false } : prev));
+        return;
+      }
+      const top = btn.offsetTop;
+      const height = btn.offsetHeight || 36;
+      setPill((prev) => ({ visible: true, top, height, ready: prev.visible || prev.ready }));
+    };
+
+    updatePill(mainNavRef.current, mainBtnRefs.current, setMainPill);
+    updatePill(bottomNavRef.current, bottomBtnRefs.current, setBottomPill);
+  }, [activeView, user?.is_admin, open]);
+
   return (
     <>
       {open && (
@@ -78,32 +103,45 @@ export function Sidebar({
         </div>
 
         {/* Navigation links */}
-        <div className="flex-1 overflow-y-auto px-3 py-4 space-y-1">
+        <div className="flex-1 overflow-y-auto px-3 py-4">
           <p className="px-3 pb-2 text-[11px] font-semibold tracking-wider text-surface-500 uppercase">
             Library
           </p>
-          {mainLinks.map((item) => {
-            const Icon = item.icon;
-            const isActive = activeView === item.id;
-            return (
-              <button
-                key={item.id}
-                onClick={() => handleNav(item.id)}
-                className={`w-full flex items-center gap-3.5 px-3.5 py-2.5 rounded-xl text-sm font-medium transition-all duration-200 group relative focus:outline-none focus-visible:ring-2 focus-visible:ring-accent/50 ${
-                  isActive
-                    ? 'bg-white/[0.07] text-white shadow-sm before:absolute before:left-0 before:top-2 before:bottom-2 before:w-1 before:rounded-r-full before:bg-accent'
-                    : 'text-surface-400 hover:text-surface-100 hover:bg-white/[0.04]'
-                }`}
-              >
-                <Icon
-                  className={`w-4 h-4 transition-transform duration-200 group-hover:scale-110 ${
-                    isActive ? 'text-accent stroke-[2.5]' : 'text-surface-400'
+          <div className="sidebar-nav-list" ref={mainNavRef}>
+            <span
+              aria-hidden="true"
+              className={`sidebar-nav-pill ${mainPill.visible ? 'is-visible' : ''} ${mainPill.ready ? 'is-ready' : ''}`}
+              style={{
+                transform: `translate3d(0, ${mainPill.top}px, 0)`,
+                height: `${mainPill.height}px`,
+              }}
+            />
+            {mainLinks.map((item) => {
+              const Icon = item.icon;
+              const isActive = activeView === item.id;
+              return (
+                <button
+                  key={item.id}
+                  ref={(el) => {
+                    if (el) mainBtnRefs.current.set(item.id, el);
+                    else mainBtnRefs.current.delete(item.id);
+                  }}
+                  onClick={() => handleNav(item.id)}
+                  aria-current={isActive ? 'page' : undefined}
+                  className={`sidebar-nav-btn w-full flex items-center gap-3.5 px-3.5 py-2.5 rounded-xl text-sm font-medium group relative focus:outline-none focus-visible:ring-2 focus-visible:ring-accent/50 ${
+                    isActive ? 'is-active text-white' : 'text-surface-400 hover:text-surface-100'
                   }`}
-                />
-                <span className={isActive ? 'font-semibold' : ''}>{item.label}</span>
-              </button>
-            );
-          })}
+                >
+                  <Icon
+                    className={`sidebar-nav-icon w-4 h-4 ${
+                      isActive ? 'text-accent stroke-[2.5]' : 'text-surface-400'
+                    }`}
+                  />
+                  <span className={`sidebar-nav-label ${isActive ? 'font-semibold' : ''}`}>{item.label}</span>
+                </button>
+              );
+            })}
+          </div>
         </div>
 
         {/* Bottom utility controls */}
@@ -125,31 +163,47 @@ export function Sidebar({
             </span>
           </button>
 
-          <button
-            onClick={() => handleNav('settings')}
-            className={`w-full flex items-center gap-3 px-3 py-2 rounded-xl text-xs font-medium transition-colors relative focus:outline-none focus-visible:ring-2 focus-visible:ring-accent/50 ${
-              activeView === 'settings'
-                ? 'bg-white/[0.07] text-white before:absolute before:left-0 before:top-1.5 before:bottom-1.5 before:w-1 before:rounded-r-full before:bg-accent'
-                : 'text-surface-400 hover:text-white hover:bg-white/[0.04]'
-            }`}
-          >
-            <Settings className={`w-4 h-4 ${activeView === 'settings' ? 'text-accent' : 'text-surface-400'}`} />
-            <span>Settings</span>
-          </button>
-
-          {user?.is_admin && (
+          <div className="sidebar-nav-list sidebar-nav-list--compact" ref={bottomNavRef}>
+            <span
+              aria-hidden="true"
+              className={`sidebar-nav-pill ${bottomPill.visible ? 'is-visible' : ''} ${bottomPill.ready ? 'is-ready' : ''}`}
+              style={{
+                transform: `translate3d(0, ${bottomPill.top}px, 0)`,
+                height: `${bottomPill.height}px`,
+              }}
+            />
             <button
-              onClick={() => handleNav('admin')}
-              className={`w-full flex items-center gap-3 px-3 py-2 rounded-xl text-xs font-medium transition-colors relative focus:outline-none focus-visible:ring-2 focus-visible:ring-accent/50 ${
-                activeView === 'admin'
-                  ? 'bg-white/[0.07] text-white before:absolute before:left-0 before:top-1.5 before:bottom-1.5 before:w-1 before:rounded-r-full before:bg-accent'
-                  : 'text-surface-400 hover:text-white hover:bg-white/[0.04]'
+              ref={(el) => {
+                if (el) bottomBtnRefs.current.set('settings', el);
+                else bottomBtnRefs.current.delete('settings');
+              }}
+              onClick={() => handleNav('settings')}
+              aria-current={activeView === 'settings' ? 'page' : undefined}
+              className={`sidebar-nav-btn w-full flex items-center gap-3 px-3 py-2 rounded-xl text-xs font-medium relative focus:outline-none focus-visible:ring-2 focus-visible:ring-accent/50 ${
+                activeView === 'settings' ? 'is-active text-white' : 'text-surface-400 hover:text-white'
               }`}
             >
-              <Shield className="w-4 h-4 text-accent" />
-              <span>Admin Panel</span>
+              <Settings className={`sidebar-nav-icon w-4 h-4 ${activeView === 'settings' ? 'text-accent' : 'text-surface-400'}`} />
+              <span className="sidebar-nav-label">Settings</span>
             </button>
-          )}
+
+            {user?.is_admin && (
+              <button
+                ref={(el) => {
+                  if (el) bottomBtnRefs.current.set('admin', el);
+                  else bottomBtnRefs.current.delete('admin');
+                }}
+                onClick={() => handleNav('admin')}
+                aria-current={activeView === 'admin' ? 'page' : undefined}
+                className={`sidebar-nav-btn w-full flex items-center gap-3 px-3 py-2 rounded-xl text-xs font-medium relative focus:outline-none focus-visible:ring-2 focus-visible:ring-accent/50 ${
+                  activeView === 'admin' ? 'is-active text-white' : 'text-surface-400 hover:text-white'
+                }`}
+              >
+                <Shield className="sidebar-nav-icon w-4 h-4 text-accent" />
+                <span className="sidebar-nav-label">Admin Panel</span>
+              </button>
+            )}
+          </div>
 
           {/* User badge */}
           <div className="pt-2 border-t border-white/[0.05] flex items-center justify-between px-1.5">

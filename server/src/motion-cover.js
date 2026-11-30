@@ -16,6 +16,9 @@ const MAX_ALBUM_PAGES_PER_LOOKUP = 5;
 
 const EDITION_RE =
   /\s*(?:[(\[][^()[\]]*(?:deluxe|edition|version|remaster|expanded|anniversary|special|bonus|explicit|reissue|complete|standard|clean)[^()[\]]*[)\]]|-\s*(?:single|ep|deluxe\b.*|.*\bedition\b.*|.*\bversion\b.*))\s*$/i;
+// Suffixes Apple Music appends that do NOT represent a different release/artwork.
+const FORMAT_NOISE_RE =
+  /\s*(?:-\s*(?:single|ep)|[(\[]\s*(?:explicit|clean|standard|standard\s+edition|apple\s+music\s+edition|mastered\s+for\s+itunes)\s*[)\]])\s*$/i;
 const AMBIENT_VIDEO_RE = /<amp-ambient-video[^>]+src="([^"]+\.m3u8)"/i;
 const SQUARE_JSON_RE = /"(?:motionSquareVideo1x1|motionDetailSquare)"\s*:\s*\{.{0,3000}?"video"\s*:\s*"([^"]+\.m3u8)"/s;
 const TALL_VIDEO_RE = /"motionDetailTall"\s*:\s*\{.{0,3000}?"video"\s*:\s*"([^"]+\.m3u8)"/s;
@@ -70,6 +73,26 @@ export function plainAlbumName(name) {
   return out.trim() || String(name || '').trim();
 }
 
+export function stripFormatNoise(name) {
+  let out = String(name || '');
+  for (let i = 0; i < 2; i++) {
+    out = out.replace(FORMAT_NOISE_RE, '');
+  }
+  return out.trim() || String(name || '').trim();
+}
+
+/**
+ * Matches album titles strictly by edition so a deluxe/encore/sequel release (which has its own
+ * distinct artwork, e.g. "REST IN BASS: ENCORE" vs "REST IN BASS" or "Album (Deluxe)" vs "Album")
+ * never pulls another edition's animated cover. Only non-artwork Apple suffixes like "- Single",
+ * "- EP", "(Explicit)", "(Clean)" are ignored.
+ */
+export function albumEditionMatches(targetAlbum, candidateAlbum) {
+  const kt = akey(stripFormatNoise(targetAlbum));
+  const kc = akey(stripFormatNoise(candidateAlbum));
+  return Boolean(kt && kc && kt === kc);
+}
+
 export function albumIdFromUrl(url) {
   const clean = String(url || '').split('?')[0];
   const parts = clean.split('/');
@@ -100,17 +123,17 @@ export function parseItunesAlbums(jsonText) {
 
 export function rankAlbums(hits, artist, albumName) {
   const targetKey = akey(albumName);
-  const plainTargetKey = akey(plainAlbumName(albumName));
+  const cleanTargetKey = akey(stripFormatNoise(albumName));
 
   const filtered = (hits || []).filter(
-    (hit) => hit.url && looseMatch(albumName, hit.name) && looseMatch(artist, hit.artist)
+    (hit) => hit.url && albumEditionMatches(albumName, hit.name) && looseMatch(artist, hit.artist)
   );
 
   filtered.sort((a, b) => {
     const rankOf = (h) => {
       const k = akey(h.name);
       if (k === targetKey) return 0;
-      if (akey(plainAlbumName(h.name)) === plainTargetKey) return 1;
+      if (akey(stripFormatNoise(h.name)) === cleanTargetKey) return 1;
       return 2;
     };
     const rDiff = rankOf(a) - rankOf(b);

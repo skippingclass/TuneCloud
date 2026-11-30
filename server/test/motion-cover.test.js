@@ -37,7 +37,7 @@ test('isSafeAppleMediaUrl permits Apple/mzstatic HTTPS URLs and blocks SSRF targ
   assert.equal(isSafeAppleMediaUrl('file:///etc/passwd'), false);
 });
 
-test('plainAlbumName strips edition suffixes and rankAlbums enforces strict artist+album match with explicit priority', () => {
+test('plainAlbumName strips edition suffixes and rankAlbums enforces strict edition matching so deluxe/encore covers never cross-match', () => {
   assert.equal(plainAlbumName('Whole Lotta Red (Deluxe Edition)'), 'Whole Lotta Red');
   assert.equal(plainAlbumName('Miss The Rage - Single'), 'Miss The Rage');
   assert.equal(plainAlbumName('Random Access Memories [Remastered] (Bonus Version)'), 'Random Access Memories');
@@ -50,11 +50,23 @@ test('plainAlbumName strips edition suffixes and rankAlbums enforces strict arti
     { url: 'https://music.apple.com/us/album/whole-lotta-red-dup/333', name: 'Whole Lotta Red', artist: 'Playboi Carti', explicit: true },
   ];
 
+  // Standard edition matches standard (and explicit/single format tags), never pulling Deluxe artwork.
   const ranked = rankAlbums(hits, 'Playboi Carti', 'Whole Lotta Red');
   assert.deepEqual(ranked, [
     'https://music.apple.com/us/album/whole-lotta-red-explicit/333',
     'https://music.apple.com/us/album/whole-lotta-red/222',
-    'https://music.apple.com/us/album/whole-lotta-red-deluxe/444',
+  ]);
+
+  // Deluxe / Encore edition never falls back to the standard album's artwork.
+  const cheHits = [
+    { url: 'https://music.apple.com/us/album/rest-in-bass/1825919475', name: 'REST IN BASS', artist: 'Che', explicit: true },
+    { url: 'https://music.apple.com/us/album/rest-in-bass-encore/1860438163', name: 'REST IN BASS: ENCORE', artist: 'Che', explicit: true },
+  ];
+  assert.deepEqual(rankAlbums(cheHits, 'Che', 'REST IN BASS: ENCORE'), [
+    'https://music.apple.com/us/album/rest-in-bass-encore/1860438163',
+  ]);
+  assert.deepEqual(rankAlbums(cheHits, 'Che', 'REST IN BASS'), [
+    'https://music.apple.com/us/album/rest-in-bass/1825919475',
   ]);
 });
 
