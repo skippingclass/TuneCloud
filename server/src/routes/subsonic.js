@@ -219,7 +219,11 @@ async function loadTrackLyrics(filePath, trackId = null) {
   let plainCached = null;
   if (trackId) {
     try {
-      const { rows } = await query('SELECT synced, lyrics FROM track_lyrics WHERE track_id = $1', [trackId]);
+      // Do not redistribute Spicy Lyrics cache via OpenSubsonic where provider attribution cannot be displayed.
+      const { rows } = await query(
+        "SELECT synced, lyrics FROM track_lyrics WHERE track_id = $1 AND COALESCE(source, '') != 'spicy_lyrics'",
+        [trackId],
+      );
       const cached = rows[0];
       if (cached?.lyrics?.trim()) {
         if (cached.synced) {

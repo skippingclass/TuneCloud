@@ -3,7 +3,7 @@ import { requireAuth } from '../auth.js';
 import { escapeLike } from '../paths.js';
 import { buildSearchPredicate, buildSearchRank } from '../search.js';
 import { fetchLrcRedLyrics } from '../lrc-red.js';
-import { fetchSpicyLyrics } from '../spicy-lyrics.js';
+import { fetchSpicyLyrics, isSpicyLyricsCacheExpired } from '../spicy-lyrics.js';
 import {
   decorateLyricsSettings,
   effectiveLyricsCacheKey,
@@ -42,6 +42,20 @@ const artistTrackMatch = `(t.artist_id = a.id OR EXISTS (
 ))`;
 
 export default async function trackRoutes(fastify) {
+  // Enforce the 30-day Spicy Lyrics ToS cache retention limit even for unplayed tracks.
+  const purgeExpiredSpicyLyrics = () => {
+    query("DELETE FROM track_lyrics WHERE source = 'spicy_lyrics' AND updated_at < NOW() - INTERVAL '30 days'").catch(() => {});
+  };
+  let lyricsPurgeTimer = null;
+  fastify.addHook('onListen', async () => {
+    purgeExpiredSpicyLyrics();
+    lyricsPurgeTimer = setInterval(purgeExpiredSpicyLyrics, 12 * 60 * 60 * 1000);
+    lyricsPurgeTimer.unref?.();
+  });
+  fastify.addHook('onClose', async () => {
+    if (lyricsPurgeTimer) clearInterval(lyricsPurgeTimer);
+    lyricsPurgeTimer = null;
+  });
   fastify.get('/api/tracks', { preHandler: requireAuth }, async (req, reply) => {
     const { limit = 50, offset = 0, sort = 'title', order = 'asc', artist_id, artist, album_id, genre, q } = req.query;
 
@@ -1092,8 +1106,16 @@ export default async function trackRoutes(fastify) {
       const cached = await query(
         'SELECT synced, type, lyrics, enhanced_lyrics, source, provider_meta, updated_at FROM track_lyrics WHERE track_id = $1 AND metadata_key = $2',
         [trackId, trackLyricsKey]);
-      if (cached.rows[0]?.synced && enabledSet.has(cached.rows[0].source)) {
-        let { synced, type, lyrics, enhanced_lyrics: enhancedLyrics, source, provider_meta: providerMeta } = cached.rows[0];
+      let cachedRow = cached.rows[0] || null;
+      if (cachedRow?.source === 'spicy_lyrics' && isSpicyLyricsCacheExpired(cachedRow.updated_at)) {
+        await query(
+          "DELETE FROM track_lyrics WHERE track_id = $1 AND source = 'spicy_lyrics'",
+          [trackId]
+        ).catch(() => {});
+        cachedRow = null;
+      }
+      if (cachedRow?.synced && enabledSet.has(cachedRow.source)) {
+        let { synced, type, lyrics, enhanced_lyrics: enhancedLyrics, source, provider_meta: providerMeta } = cachedRow;
         // One-time backfill for pre-migration lrc.red rows that had word timestamps stripped.
         if (source === 'lrc.red' && enhancedLyrics === null && trackTitle) {
           const refreshed = await fetchLrcRedLyrics({
@@ -1115,8 +1137,8 @@ export default async function trackRoutes(fastify) {
         }
         return out;
       }
-      if (cached.rows[0]?.lyrics?.trim() && enabledSet.has(cached.rows[0].source)) {
-        cachedPlain = cached.rows[0];
+      if (cachedRow?.lyrics?.trim() && enabledSet.has(cachedRow.source)) {
+        cachedPlain = cachedRow;
       }
     } else if (enabledSources.length === 0) {
       return reply.status(404).send({ error: 'Lyrics not found' });

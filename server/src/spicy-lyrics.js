@@ -3,8 +3,16 @@ import { cleanTrackTitle, cleanTrackArtist, extractPrimaryArtist, splitTrackArti
 const ORIGIN = 'https://api.spicylyrics.org';
 const MAX_RESPONSE_BYTES = 1024 * 1024;
 const ALLOWED_PROVIDERS = new Set(['spicy_lyrics', 'apple_music', 'spotify', 'unknown']);
+export const SPICY_LYRICS_CACHE_TTL_MS = 30 * 24 * 60 * 60 * 1000; // 30-day ToS cache limit
 const inFlight = new Map();
 let backoffUntil = 0;
+
+export function isSpicyLyricsCacheExpired(updatedAt, now = Date.now()) {
+  if (!updatedAt) return true;
+  const ts = updatedAt instanceof Date ? updatedAt.getTime() : Date.parse(String(updatedAt));
+  if (!Number.isFinite(ts)) return true;
+  return (now - ts) >= SPICY_LYRICS_CACHE_TTL_MS;
+}
 
 export function resetSpicyLyricsState() {
   inFlight.clear();

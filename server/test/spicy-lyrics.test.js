@@ -5,6 +5,8 @@ import {
   convertSpicyLyricsBody,
   pickSearchResult,
   resetSpicyLyricsState,
+  SPICY_LYRICS_CACHE_TTL_MS,
+  isSpicyLyricsCacheExpired,
 } from '../src/spicy-lyrics.js';
 
 const target = { title: 'Bad Romance', artist: 'Lady Gaga', album: 'The Fame Monster', duration: 294.5 };
@@ -239,4 +241,13 @@ test('spicy-lyrics respects 429 Retry-After backoff without hammering upstream',
   assert.equal(await fetchSpicyLyrics(target, { fetchImpl }), null);
   assert.equal(await fetchSpicyLyrics(target, { fetchImpl }), null);
   assert.equal(calls, 1);
+});
+
+test('spicy-lyrics enforces 30-day cache TTL', () => {
+  const now = Date.UTC(2026, 10, 30, 12, 0, 0);
+  assert.equal(SPICY_LYRICS_CACHE_TTL_MS, 30 * 24 * 60 * 60 * 1000);
+  assert.equal(isSpicyLyricsCacheExpired(new Date(now - 29 * 24 * 60 * 60 * 1000), now), false);
+  assert.equal(isSpicyLyricsCacheExpired(new Date(now - 30 * 24 * 60 * 60 * 1000), now), true);
+  assert.equal(isSpicyLyricsCacheExpired(null, now), true);
+  assert.equal(isSpicyLyricsCacheExpired('invalid', now), true);
 });
