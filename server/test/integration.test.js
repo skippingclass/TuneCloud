@@ -313,29 +313,35 @@ test('PostgreSQL integration: session security, playlists, tags, scanner and pag
         await query('DELETE FROM track_lyrics WHERE track_id=$1', [lyricsId]);
         requests.length = 0;
         globalThis.fetch = async url => {
-          requests.push(String(url));
-          return String(url).includes('lrc.red') ? new Response('', { status: 429 }) : new Response(JSON.stringify({
-            syncedLyrics: '[00:01.00]LRCLIB fallback line',
-          }));
+          const u = String(url);
+          requests.push(u);
+          if (u.includes('lrc.red')) return new Response('', { status: 429 });
+          if (u.startsWith('https://lrclib.net/')) {
+            return new Response(JSON.stringify({ syncedLyrics: '[00:01.00]LRCLIB fallback line' }));
+          }
+          return new Response('', { status: 404 });
         };
         const fallback = await call('GET', `/api/lyrics?id=${lyricsId}`, owner);
         assert.equal(fallback.statusCode, 200);
         assert.equal(fallback.json().source, 'lrclib');
         assert.ok(requests[0].startsWith('https://lrc.red/'));
-        assert.ok(requests[1].startsWith('https://lrclib.net/'));
+        assert.ok(requests.some(u => u.startsWith('https://lrclib.net/')));
 
         await query('DELETE FROM track_lyrics WHERE track_id=$1', [lyricsId]);
         requests.length = 0;
         delete process.env.LRC_RED_CONTACT_EMAIL;
         globalThis.fetch = async url => {
-          requests.push(String(url));
-          assert.ok(String(url).startsWith('https://lrclib.net/'), 'unset contact must skip lrc.red entirely');
-          return new Response(JSON.stringify({ syncedLyrics: '[00:01.00]Unconfigured provider fallback' }));
+          const u = String(url);
+          requests.push(u);
+          assert.equal(u.includes('lrc.red'), false, 'unset contact must skip lrc.red entirely');
+          if (u.startsWith('https://lrclib.net/')) {
+            return new Response(JSON.stringify({ syncedLyrics: '[00:01.00]Unconfigured provider fallback' }));
+          }
+          return new Response('', { status: 404 });
         };
         const unconfigured = await call('GET', `/api/lyrics?id=${lyricsId}`, owner);
         assert.equal(unconfigured.statusCode, 200);
         assert.equal(unconfigured.json().source, 'lrclib');
-        assert.equal(requests.length, 1);
 
         await query('DELETE FROM track_lyrics WHERE track_id=$1', [lyricsId]);
         requests.length = 0;
@@ -393,15 +399,13 @@ test('PostgreSQL integration: session security, playlists, tags, scanner and pag
         const settingsDefault = await call('GET', '/api/lyrics/settings', owner);
         assert.equal(settingsDefault.statusCode, 200);
         assert.equal(settingsDefault.json().isDefault, true);
-        assert.deepEqual(settingsDefault.json().sources.map(s => s.id), ['local', 'embedded', 'spicy_lyrics', 'lrc.red', 'lrclib']);
+        const ALL_SOURCE_IDS = ['local', 'embedded', 'spicy_lyrics', 'lrc.red', 'amll', 'unison', 'netease', 'kugou', 'qqmusic', 'lrclib'];
+        assert.deepEqual(settingsDefault.json().sources.map(s => s.id), ALL_SOURCE_IDS);
 
         const updatePrefs = await call('PUT', '/api/lyrics/settings', owner, {
           sources: [
             { id: 'lrclib', enabled: true },
-            { id: 'local', enabled: false },
-            { id: 'embedded', enabled: false },
-            { id: 'spicy_lyrics', enabled: false },
-            { id: 'lrc.red', enabled: false },
+            ...ALL_SOURCE_IDS.filter(id => id !== 'lrclib').map(id => ({ id, enabled: false })),
           ],
         });
         assert.equal(updatePrefs.statusCode, 200);
@@ -420,13 +424,7 @@ test('PostgreSQL integration: session security, playlists, tags, scanner and pag
 
         // Disabling every source skips disk and network and returns 404.
         await call('PUT', '/api/lyrics/settings', owner, {
-          sources: [
-            { id: 'local', enabled: false },
-            { id: 'embedded', enabled: false },
-            { id: 'spicy_lyrics', enabled: false },
-            { id: 'lrc.red', enabled: false },
-            { id: 'lrclib', enabled: false },
-          ],
+          sources: ALL_SOURCE_IDS.map(id => ({ id, enabled: false })),
         });
         globalThis.fetch = async () => { throw new Error('disabled sources must not hit network'); };
         const allOff = await call('GET', `/api/lyrics?id=${lyricsId}`, owner);
@@ -441,13 +439,7 @@ test('PostgreSQL integration: session security, playlists, tags, scanner and pag
 
         // Restore default lyrics source settings for owner.
         await call('PUT', '/api/lyrics/settings', owner, {
-          sources: [
-            { id: 'local', enabled: true },
-            { id: 'embedded', enabled: true },
-            { id: 'spicy_lyrics', enabled: true },
-            { id: 'lrc.red', enabled: true },
-            { id: 'lrclib', enabled: true },
-          ],
+          sources: ALL_SOURCE_IDS.map(id => ({ id, enabled: true })),
         });
 
         // Auto-generated JWT_SECRET persists in app_secrets when env JWT_SECRET is omitted.

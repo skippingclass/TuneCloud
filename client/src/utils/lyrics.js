@@ -274,9 +274,11 @@ export function insertInterludes(lines, thresholdMs = INTERLUDE_THRESHOLD_MS) {
   return timeline;
 }
 
+const WIDE_CJK_RE = /[\u3040-\u30FF\u3400-\u4DBF\u4E00-\u9FFF\uF900-\uFAFF]/;
+
 /**
  * Groups consecutive word/syllable tokens that belong to the same word (not separated by whitespace)
- * so wrapped lines never break mid-word between syllables.
+ * so wrapped lines never break mid-word between syllables (while allowing CJK lines to wrap freely).
  */
 export function groupWordTokens(tokens) {
   if (!Array.isArray(tokens) || tokens.length === 0) return [];
@@ -292,7 +294,12 @@ export function groupWordTokens(tokens) {
 
   for (const tok of tokens) {
     if (tok.isWord) {
-      run.push(tok);
+      if (WIDE_CJK_RE.test(tok.text)) {
+        flush();
+        groups.push({ type: 'word', token: tok });
+      } else {
+        run.push(tok);
+      }
     } else {
       flush();
       groups.push({ type: 'space', text: tok.text });

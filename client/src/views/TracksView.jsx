@@ -259,7 +259,7 @@ export function TracksView({
       {/* Header controls */}
       <div className="tracks-library-controls">
         <div className="relative flex-1 max-w-md">
-          <Search className="w-4 h-4 text-surface-500 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+          <Search className="global-search-icon w-4 h-4 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
           <input
             type="text"
             placeholder="Filter tracks..."
@@ -319,7 +319,7 @@ export function TracksView({
               <table className="w-full text-left border-collapse">
                 <thead>
                   <tr className="border-b border-white/[0.06] text-surface-500 text-[11px] font-semibold uppercase tracking-wider">
-                    <th className="px-3 sm:px-4 py-3 text-center w-12">#</th>
+                    <th className="px-3 sm:px-4 py-3 text-center w-12"></th>
                     <th className="w-8 px-1 py-3 text-center"></th>
                     <th aria-sort={sortAria('title')} className="px-3 sm:px-4 py-3">{columnLabel('title', 'Title')}</th>
                     <th aria-sort={sortAria('artist')} className="px-3 sm:px-4 py-3 hidden sm:table-cell">{columnLabel('artist', 'Artist')}</th>
@@ -336,6 +336,7 @@ export function TracksView({
                       key={track.id}
                       track={track}
                       index={(page - 1) * safePageSize + idx}
+                      showNumber={false}
                       onPlay={(t) => playTrack(t, boundedTracks)}
                       isPlaying={currentTrack?.id === track.id}
                       user={user}

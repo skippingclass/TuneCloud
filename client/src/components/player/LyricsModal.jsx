@@ -1,8 +1,10 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
-import { X, Maximize2, Minimize2, Volume2, VolumeX, ListMusic, Heart } from 'lucide-react';
+import { X, Maximize2, Minimize2, Volume2, VolumeX, Heart, SlidersHorizontal } from 'lucide-react';
 import { useDialog } from '../../hooks/useDialog.js';
 import { usePlayer } from '../../context/PlayerContext.jsx';
 import { LyricsContent } from './LyricsContent.jsx';
+import { LyricsToolsPopover } from './LyricsToolsPopover.jsx';
+import { FullPlayerQueue } from './FullPlayerQueue.jsx';
 import { KawarpAmbience } from './KawarpAmbience.jsx';
 import { PlaybackArtwork, PlaybackIdentity, PlaybackTimeline, PlaybackTransport } from './PlaybackDetails.jsx';
 import { RangeControl } from './RangeControl.jsx';
@@ -13,14 +15,17 @@ import { useFavorites } from '../../context/FavoritesContext.jsx';
 
 // A single full-player surface for artwork and lyrics, on both screen sizes.
 export function LyricsModal({ onGoToAlbum, onGoToArtist }) {
-  const { currentTrack, isPlaying, isLyricsOpen, setIsLyricsOpen, playerView, setPlayerView, volume, muted, toggleMute, setVolume, setIsQueueOpen, setIsNowPlayingOpen } = usePlayer();
+  const { currentTrack, isPlaying, isLyricsOpen, setIsLyricsOpen, playerView, setPlayerView, volume, muted, toggleMute, setVolume, setIsNowPlayingOpen } = usePlayer();
   const lyrics = useTrackLyrics(currentTrack, isLyricsOpen && playerView === 'lyrics');
   const { isTrackStarred, toggleFavoriteTrack } = useFavorites();
   const coverUrl = currentTrack?.cover_path ? api.coverUrl(currentTrack.cover_path) : null;
   const [fullscreen, setFullscreen] = useState(false);
   const [mobile, setMobile] = useState(() => window.innerWidth < 768);
+  const [toolsOpen, setToolsOpen] = useState(false);
+  const [toolsTab, setToolsTab] = useState('sync');
   const artRef = useRef(null);
   const prevArtRectRef = useRef(null);
+  const toolsBtnRef = useRef(null);
   useEffect(() => {
     const resize = () => setMobile(window.innerWidth < 768);
     window.addEventListener('resize', resize);
@@ -28,6 +33,7 @@ export function LyricsModal({ onGoToAlbum, onGoToArtist }) {
   }, []);
   const switchView = (nextView) => {
     if (nextView === playerView) return;
+    if (nextView !== 'lyrics') setToolsOpen(false);
     const artEl = artRef.current;
     if (artEl && typeof artEl.getBoundingClientRect === 'function') {
       const rect = artEl.getBoundingClientRect();
@@ -69,8 +75,13 @@ export function LyricsModal({ onGoToAlbum, onGoToArtist }) {
     };
   }, [playerView, isLyricsOpen, mobile]);
   const close = () => {
+    setToolsOpen(false);
     if (document.fullscreenElement === dialog.current) document.exitFullscreen?.().catch(() => {});
     setIsLyricsOpen(false);
+  };
+  const openTools = (tabName = 'sync') => {
+    setToolsTab(tabName);
+    setToolsOpen(true);
   };
   const dialog = useDialog(isLyricsOpen && Boolean(currentTrack), () => {
     if (document.fullscreenElement === dialog.current) document.exitFullscreen?.().catch(() => {});
@@ -103,27 +114,59 @@ export function LyricsModal({ onGoToAlbum, onGoToArtist }) {
   const controls = <>
     <div className="full-player-playback"><PlaybackTransport />{mobile && <PlaybackTimeline />}</div>
     <div className="full-player-tools">
-      <div className="full-player-extras"><SleepTimer compact />
-        <button className="player-icon" onClick={() => { close(); setIsNowPlayingOpen(false); setIsQueueOpen(true); }} aria-label="Open queue"><ListMusic size={19} /></button></div>
+      <div className="full-player-extras"><SleepTimer compact /></div>
     </div>
   </>;
   const starred = isTrackStarred(currentTrack.id);
-  return <div ref={dialog} role="dialog" aria-modal="true" aria-label={playerView === 'lyrics' ? 'Lyrics' : 'Now playing'} tabIndex={-1}
-    className={`full-player font-lyrics ${playerView === 'lyrics' ? 'show-lyrics' : 'show-artwork'}`}>
+  const viewMode = playerView === 'lyrics' || playerView === 'queue' ? playerView : 'artwork';
+  const hasSidePane = viewMode === 'lyrics' || viewMode === 'queue';
+  const dialogLabel = viewMode === 'lyrics' ? 'Lyrics' : viewMode === 'queue' ? 'Play queue' : 'Now playing';
+  return <div ref={dialog} role="dialog" aria-modal="true" aria-label={dialogLabel} tabIndex={-1}
+    className={`full-player font-lyrics ${hasSidePane ? 'show-lyrics' : 'show-artwork'} ${viewMode === 'queue' ? 'show-queue' : ''}`}>
     <KawarpAmbience coverUrl={coverUrl} isPlaying={isPlaying} variant="full" className="full-player-ambience" />
     <header className="full-player-header">
       <div className="full-player-source" />
-      <div className={`player-view-switch ${playerView === 'lyrics' ? 'is-lyrics' : 'is-artwork'}`} role="group" aria-label="Player view">
-        <button data-autofocus={playerView === 'artwork' ? true : undefined} onClick={() => switchView('artwork')} aria-pressed={playerView === 'artwork'}>Artwork</button>
-        <button data-autofocus={playerView === 'lyrics' ? true : undefined} onClick={() => switchView('lyrics')} aria-pressed={playerView === 'lyrics'}>Lyrics</button>
+      <div className={`player-view-switch is-${viewMode}`} role="group" aria-label="Player view">
+        <button data-autofocus={viewMode === 'artwork' ? true : undefined} onClick={() => switchView('artwork')} aria-pressed={viewMode === 'artwork'}>Artwork</button>
+        <button data-autofocus={viewMode === 'lyrics' ? true : undefined} onClick={() => switchView('lyrics')} aria-pressed={viewMode === 'lyrics'}>Lyrics</button>
+        <button data-autofocus={viewMode === 'queue' ? true : undefined} onClick={() => switchView('queue')} aria-pressed={viewMode === 'queue'}>Queue</button>
       </div>
-      <div><button className="player-icon" onClick={toggleFullscreen} aria-label={fullscreen ? 'Exit fullscreen' : 'Enter fullscreen'} title="Fullscreen (F)">
-        {fullscreen ? <Minimize2 size={19} /> : <Maximize2 size={19} />}</button>
-        <button className="player-icon" onClick={close} aria-label="Close player view"><X size={22} /></button></div>
+      <div className="full-player-header-actions">
+        {playerView === 'lyrics' && (
+          <button
+            ref={toolsBtnRef}
+            type="button"
+            className={`player-icon lyrics-tools-trigger ${toolsOpen ? 'is-open' : ''}`}
+            onClick={() => setToolsOpen((v) => !v)}
+            aria-label="Lyrics options"
+            aria-expanded={toolsOpen}
+            title="Lyrics options (sync, match, import)"
+          >
+            <SlidersHorizontal size={17} />
+            {(Boolean(lyrics.data?.manualOverride) || Boolean(lyrics.data?.offsetMs)) && (
+              <span className="lyrics-tools-dot" aria-hidden="true" />
+            )}
+          </button>
+        )}
+        <button className="player-icon" onClick={toggleFullscreen} aria-label={fullscreen ? 'Exit fullscreen' : 'Enter fullscreen'} title="Fullscreen (F)">
+          {fullscreen ? <Minimize2 size={19} /> : <Maximize2 size={19} />}</button>
+        <button className="player-icon" onClick={close} aria-label="Close player view"><X size={22} /></button>
+      </div>
+      {playerView === 'lyrics' && (
+        <LyricsToolsPopover
+          open={toolsOpen}
+          initialTab={toolsTab}
+          onClose={() => setToolsOpen(false)}
+          track={currentTrack}
+          lyricsData={lyrics.data}
+          onLiveOffset={lyrics.setLiveOffset}
+          anchorRef={toolsBtnRef}
+        />
+      )}
     </header>
     <main className="full-player-main">
       <div className="full-player-art" ref={artRef}>
-        <div className="full-player-cover">
+        <div className={`full-player-cover ${isPlaying ? 'is-playing' : 'is-paused'}`}>
           <PlaybackArtwork />
           {!mobile && <div className="full-player-cover-controls" aria-label="Playback controls">
             <button className={`full-player-cover-heart ${starred ? 'is-active' : ''}`} onClick={() => toggleFavoriteTrack(currentTrack.id)}
@@ -138,10 +181,11 @@ export function LyricsModal({ onGoToAlbum, onGoToArtist }) {
         {!mobile && <PlaybackTimeline />}
         <PlaybackIdentity showFavorite={mobile} onGoToArtist={onGoToArtist} onGoToAlbum={onGoToAlbum} onNavigate={navigate} />
       </div>
-      {playerView === 'lyrics' && <section className="full-player-lyrics" aria-label="Song lyrics">
+      {viewMode === 'lyrics' && <section className="full-player-lyrics" aria-label="Song lyrics">
         <div className="full-player-lyrics-track"><PlaybackIdentity onGoToArtist={onGoToArtist} onGoToAlbum={onGoToAlbum} onNavigate={navigate} /></div>
-        <LyricsContent result={lyrics} showSource={false} />
+        <LyricsContent result={lyrics} showSource={false} onOpenTools={openTools} />
       </section>}
+      {viewMode === 'queue' && <FullPlayerQueue />}
     </main>
     {mobile && <footer className="full-player-footer">{controls}</footer>}
   </div>;

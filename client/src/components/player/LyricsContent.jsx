@@ -89,7 +89,7 @@ function bgPresence(startMs, endMs, t) {
   return 0.45;
 }
 
-export function LyricsContent({ enabled = true, compact = false, result = null, showSource = true }) {
+export function LyricsContent({ enabled = true, compact = false, result = null, showSource = true, onOpenTools = null }) {
   const { currentTrack, currentTime, duration, isPlaying, audioRef, streamOffsetRef, seek } = usePlayer();
   const themeCtx = useOptionalTheme();
   const lyricsBlur = !compact && (themeCtx ? themeCtx.lyricsBlur : true);
@@ -97,8 +97,9 @@ export function LyricsContent({ enabled = true, compact = false, result = null, 
 
   const ownResult = useTrackLyrics(currentTrack, enabled && !result);
   const { loading, data, retry } = result || ownResult;
+  const offsetMs = Number(data?.offsetMs || 0) || 0;
   const empty = !data || data.notFound || !(data.synced ? data.lines?.some(line => line.text?.trim()) : data.text?.trim());
-  const active = data?.synced ? activeLineIndex(data.lines, currentTime) : -1;
+  const active = data?.synced ? activeLineIndex(data.lines, Math.max(0, currentTime - offsetMs / 1000)) : -1;
   const activeLine = useRef(null);
   const scroll = useRef(null);
   const clockRef = useRef(null);
@@ -185,7 +186,7 @@ export function LyricsContent({ enabled = true, compact = false, result = null, 
       const speed = audio?.playbackRate || 1;
       const durMs = ((audio?.duration && Number.isFinite(audio.duration) ? audio.duration : duration) || 0) * 1000;
       const smoothMs = clockRef.current.positionMs(measuredMs, isPlaying, speed, nowMs, durMs);
-      const t = smoothMs - BLOOM.POSITION_SHIFT_MS;
+      const t = smoothMs - offsetMs - BLOOM.POSITION_SHIFT_MS;
 
       if (activeIsInterlude && dotsGroupEl && dotEls.length > 0) {
         const elapsed = Math.max(0, t - interludeStart);
@@ -242,7 +243,7 @@ export function LyricsContent({ enabled = true, compact = false, result = null, 
       window.removeEventListener?.('resize', onResize);
       if (rafId) cancelAnimationFrame(rafId);
     };
-  }, [activeLineObj, activeIsInterlude, activeWordTokens, activeBgGroups, wordBloomActive, hasActiveBgAnimation, lyricsGlow, isPlaying, audioRef, currentTime, duration]);
+  }, [activeLineObj, activeIsInterlude, activeWordTokens, activeBgGroups, wordBloomActive, hasActiveBgAnimation, lyricsGlow, isPlaying, audioRef, currentTime, duration, offsetMs]);
 
   return (
     <div
@@ -252,7 +253,16 @@ export function LyricsContent({ enabled = true, compact = false, result = null, 
       {loading ? (
         <div className="lyrics-message" role="status"><Loader2 size={22} className="animate-spin" /><span>Loading lyrics...</span></div>
       ) : empty ? (
-        <div className="lyrics-message"><Mic2 size={26} /><p>No lyrics found for this track.</p><button onClick={retry}><RefreshCw size={13} />Try again</button></div>
+        <div className="lyrics-message">
+          <Mic2 size={26} />
+          <p>No lyrics found for this track.</p>
+          <div className="lyrics-empty-actions">
+            <button onClick={retry}><RefreshCw size={13} />Try again</button>
+            {onOpenTools && (
+              <button type="button" onClick={() => onOpenTools('match')}>Choose match</button>
+            )}
+          </div>
+        </div>
       ) : (
         <>
           <div className="lyrics-scroll" ref={scroll}>
@@ -286,11 +296,11 @@ export function LyricsContent({ enabled = true, compact = false, result = null, 
                   aria-current={isActive ? 'true' : undefined}
                   ref={isActive ? activeLine : null}
                   className={`lyrics-line ${isActive ? 'is-active' : ''} ${active >= 0 && index < active ? 'is-past' : ''} ${line.opposite ? 'is-opposite' : ''}`}
-                  onClick={() => seek(line.startMs / 1000)}
+                  onClick={() => seek(Math.max(0, (line.startMs + offsetMs) / 1000))}
                   onKeyDown={event => {
                     if (event.key === 'Enter' || event.key === ' ') {
                       event.preventDefault();
-                      seek(line.startMs / 1000);
+                      seek(Math.max(0, (line.startMs + offsetMs) / 1000));
                     }
                   }}
                 >
@@ -340,6 +350,16 @@ function ContributorCredit({ contributor }) {
   return <span>{contributor.username}</span>;
 }
 
+const SOURCE_LABELS = {
+  amll: { label: 'AMLL TTML DB', href: 'https://github.com/amll-dev/amll-ttml-db' },
+  unison: { label: 'Unison', href: 'https://unison.boidu.dev' },
+  netease: { label: 'NetEase', href: null },
+  kugou: { label: 'KuGou', href: null },
+  qqmusic: { label: 'QQ Music', href: null },
+  lrclib: { label: 'LRCLIB', href: 'https://lrclib.net' },
+  imported: { label: 'imported file', href: null },
+};
+
 export function LyricsSource({ data, loading = false }) {
   if (loading || !data || data.notFound) return null;
 
@@ -347,6 +367,18 @@ export function LyricsSource({ data, loading = false }) {
     const { provider, uploader, maker } = data.attribution;
     if (provider === 'apple_music') return <span>Lyrics via Apple Music</span>;
     if (provider === 'spotify') return <span>Lyrics via Spotify</span>;
+    if (provider === 'unison') {
+      return (
+        <span className="lyrics-source-attribution">
+          <span>
+            Lyrics via <a href="https://unison.boidu.dev" target="_blank" rel="noopener noreferrer">Unison</a>
+          </span>
+          {uploader?.username && (
+            <span>· Curated by <ContributorCredit contributor={uploader} /></span>
+          )}
+        </span>
+      );
+    }
 
     const isCommunity = provider === 'spicy_lyrics';
     const samePerson = Boolean(
@@ -374,7 +406,16 @@ export function LyricsSource({ data, loading = false }) {
     );
   }
 
-  return data.source === 'lrc.red'
-    ? <a href="https://lrc.red" target="_blank" rel="noopener noreferrer">Lyrics via lrc.red</a>
-    : <span>{data.synced ? 'synced via' : 'lyrics via'} {data.source || 'local'}</span>;
+  if (data.source === 'lrc.red') {
+    return <a href="https://lrc.red" target="_blank" rel="noopener noreferrer">Lyrics via lrc.red</a>;
+  }
+
+  const info = SOURCE_LABELS[data.source];
+  if (info) {
+    return info.href
+      ? <span>{data.synced ? 'Lyrics via ' : 'Lyrics via '}<a href={info.href} target="_blank" rel="noopener noreferrer">{info.label}</a></span>
+      : <span>{data.synced ? 'synced via' : 'lyrics via'} {info.label}</span>;
+  }
+
+  return <span>{data.synced ? 'synced via' : 'lyrics via'} {data.source || 'local'}</span>;
 }

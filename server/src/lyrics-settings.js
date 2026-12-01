@@ -7,6 +7,11 @@ export const DEFAULT_LYRICS_SOURCES = Object.freeze([
   Object.freeze({ id: 'embedded', enabled: true }),
   Object.freeze({ id: 'spicy_lyrics', enabled: true }),
   Object.freeze({ id: 'lrc.red', enabled: true }),
+  Object.freeze({ id: 'amll', enabled: true }),
+  Object.freeze({ id: 'unison', enabled: true }),
+  Object.freeze({ id: 'netease', enabled: true }),
+  Object.freeze({ id: 'kugou', enabled: true }),
+  Object.freeze({ id: 'qqmusic', enabled: true }),
   Object.freeze({ id: 'lrclib', enabled: true }),
 ]);
 

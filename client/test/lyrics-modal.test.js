@@ -2,7 +2,7 @@ import './setup.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import React from 'react';
-import { DOMNode, createTestDOM, render, click, changeInput, flushAsync } from './setup.js';
+import { DOMNode, createTestDOM, render, click, changeInput, submitForm, flushAsync } from './setup.js';
 import { PlayerProvider, usePlayer } from '../src/context/PlayerContext.jsx';
 import { FavoritesProvider } from '../src/context/FavoritesContext.jsx';
 import { ThemeProvider } from '../src/context/ThemeContext.jsx';
@@ -314,6 +314,108 @@ test('LyricsSourcesSettings loads sources, reorders priority, disables embedded,
     await flushAsync();
     assert.equal(clearedCalls, 1);
     assert.ok(view.container.textContent.includes('Cleared 12 cached tracks'));
+  } finally {
+    await view.unmount();
+  }
+});
+
+test('LyricsModal tools popover adjusts offset live, picks a match, and imports lyrics', async () => {
+  let offsetSaved = null;
+  let selectedPayload = null;
+  let importedPayload = null;
+
+  globalThis.fetch = async (url, opts = {}) => {
+    if (url.startsWith('/api/lyrics/candidates')) {
+      return {
+        ok: true,
+        status: 200,
+        json: async () => ({
+          candidates: [
+            { id: '123', providerId: 'netease', sourceName: 'NetEase', title: 'Test 6901', artist: 'Artist', durationSec: 180, syncType: 'word' },
+          ],
+        }),
+      };
+    }
+    if (url === '/api/lyrics/select' && opts.method === 'POST') {
+      selectedPayload = JSON.parse(opts.body);
+      return {
+        ok: true,
+        status: 200,
+        json: async () => ({
+          synced: true,
+          type: 'syllable',
+          lyrics: '[00:01.00]Picked NetEase line',
+          source: 'netease',
+          offsetMs: 0,
+          manualOverride: true,
+        }),
+      };
+    }
+    if (url === '/api/lyrics/import' && opts.method === 'POST') {
+      importedPayload = JSON.parse(opts.body);
+      return {
+        ok: true,
+        status: 200,
+        json: async () => ({
+          synced: true,
+          type: 'line',
+          lyrics: '[00:02.00]Imported custom line',
+          source: 'imported',
+          offsetMs: 0,
+          manualOverride: true,
+        }),
+      };
+    }
+    if (url === '/api/lyrics/offset' && opts.method === 'PUT') {
+      offsetSaved = JSON.parse(opts.body);
+      return { ok: true, status: 200, json: async () => ({ offsetMs: offsetSaved.offsetMs }) };
+    }
+    if (url.startsWith('/api/lyrics')) {
+      return response('[00:01.00]Initial line', 'lrclib', true);
+    }
+    return response('');
+  };
+
+  const view = await harness();
+  try {
+    await React.act(async () => {
+      view.player().playTrack(track(6901));
+      view.player().setIsLyricsOpen(true);
+    });
+    await flushAsync();
+    assert.ok(view.container.textContent.includes('Initial line'));
+
+    // Open Lyrics options popover
+    const trigger = view.container.find(el => el.tagName === 'BUTTON' && el.getAttribute('aria-label') === 'Lyrics options');
+    assert.ok(trigger);
+    await click(trigger);
+    await flushAsync();
+
+    // Switch to Match tab -> auto-searches -> click candidate
+    const matchTab = view.container.find(el => el.tagName === 'BUTTON' && el.textContent === 'Match');
+    await click(matchTab);
+    await flushAsync();
+    const candRow = view.container.find(el => el.tagName === 'BUTTON' && el.textContent.includes('NetEase'));
+    assert.ok(candRow);
+    await click(candRow);
+    await flushAsync();
+    assert.equal(selectedPayload.providerId, 'netease');
+    assert.equal(selectedPayload.candidateId, '123');
+    assert.ok(view.container.textContent.includes('Picked NetEase line'));
+
+    // Reopen -> Import tab -> paste LRC -> Save
+    await click(trigger);
+    await flushAsync();
+    const importTab = view.container.find(el => el.tagName === 'BUTTON' && el.textContent === 'Import');
+    await click(importTab);
+    await flushAsync();
+    const textarea = view.container.find(el => el.tagName === 'TEXTAREA');
+    await changeInput(textarea, '[00:02.00]Imported custom line');
+    const importForm = view.container.find(el => el.tagName === 'FORM');
+    await submitForm(importForm);
+    await flushAsync();
+    assert.equal(importedPayload.trackId, 6901);
+    assert.ok(view.container.textContent.includes('Imported custom line'));
   } finally {
     await view.unmount();
   }

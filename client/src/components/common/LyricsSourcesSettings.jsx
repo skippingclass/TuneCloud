@@ -5,7 +5,7 @@ import { api } from '../../api.js';
 const SOURCE_META = {
   local: {
     name: 'Local files',
-    description: '.lrc and .txt files placed next to your audio files.',
+    description: '.ttml, .lrc, and .txt files placed next to your audio files.',
   },
   embedded: {
     name: 'Embedded tags',
@@ -17,7 +17,27 @@ const SOURCE_META = {
   },
   'lrc.red': {
     name: 'lrc.red',
-    description: 'Enhanced word-timed and line-timed lyrics catalogue.',
+    description: 'Apple Music TTML syllable-timed and enhanced LRC catalogue.',
+  },
+  amll: {
+    name: 'AMLL TTML DB',
+    description: 'Open community Apple Music-style TTML syllable lyrics.',
+  },
+  unison: {
+    name: 'Unison',
+    description: 'Community-curated TTML syllable and line-timed lyrics.',
+  },
+  netease: {
+    name: 'NetEase Cloud Music',
+    description: 'Large catalogue with YRC word-level timing and LRC fallback.',
+  },
+  kugou: {
+    name: 'KuGou Music',
+    description: 'KRC syllable-level timing and LRC catalogue.',
+  },
+  qqmusic: {
+    name: 'QQ Music',
+    description: 'QRC word-level timing and LRC catalogue.',
   },
   lrclib: {
     name: 'LRCLIB',
@@ -30,6 +50,11 @@ const DEFAULT_ORDER = [
   { id: 'embedded', enabled: true },
   { id: 'spicy_lyrics', enabled: true },
   { id: 'lrc.red', enabled: true },
+  { id: 'amll', enabled: true },
+  { id: 'unison', enabled: true },
+  { id: 'netease', enabled: true },
+  { id: 'kugou', enabled: true },
+  { id: 'qqmusic', enabled: true },
   { id: 'lrclib', enabled: true },
 ];
 

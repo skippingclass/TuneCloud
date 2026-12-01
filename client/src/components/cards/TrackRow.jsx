@@ -32,6 +32,7 @@ export function TrackRow({
   reorderControls,
   showAlbum = true,
   showArtist = true,
+  showNumber = true,
   albumArtist = null,
   selectionMode = false,
   selected = false,
@@ -162,13 +163,15 @@ export function TrackRow({
       {/* Track number / Play button */}
       <td className="px-3 sm:px-4 py-2.5 text-xs sm:text-sm w-12 text-center relative">
         {selectionMode ? <input type="checkbox" checked={selected} onClick={event => { event.stopPropagation(); onSelect?.(track.id, event); }} onChange={() => {}} aria-label={`Select ${track.title || track.file_name}`} className="track-selection-checkbox" /> : <>
-        <span
-          className={`track-number inline-flex items-center justify-center w-5 h-5 font-medium ${
-            isPlaying ? 'text-accent' : 'text-surface-500'
-          } ${hover && canPlay ? 'invisible' : ''}`}
-        >
-          {displayIndex != null ? displayIndex : (track.track_number || (index != null ? index + 1 : ''))}
-        </span>
+        {showNumber && (
+          <span
+            className={`track-number inline-flex items-center justify-center w-5 h-5 font-medium ${
+              isPlaying ? 'text-accent' : 'text-surface-500'
+            } ${hover && canPlay ? 'invisible' : ''}`}
+          >
+            {displayIndex != null ? displayIndex : (track.track_number || (index != null ? index + 1 : ''))}
+          </span>
+        )}
         {canPlay && (
           <button
             onClick={(e) => {
@@ -177,14 +180,18 @@ export function TrackRow({
               else onPlay?.(track);
             }}
             aria-label={`${isCurrent && actuallyPlaying ? 'Pause' : 'Play'} ${track.title || track.file_name}`}
-            className={`track-play absolute inset-0 flex items-center justify-center text-white hover:text-accent transition-colors ${
-              hover ? 'opacity-100' : 'opacity-0 pointer-events-none'
+            className={`track-play absolute inset-0 flex items-center justify-center text-white hover:text-accent transition-opacity ${
+              hover || (!showNumber && isPlaying)
+                ? 'opacity-100'
+                : !showNumber
+                  ? 'opacity-0 group-hover:opacity-100'
+                  : 'opacity-0 pointer-events-none'
             }`}
           >
             {isCurrent && actuallyPlaying ? (
               <Pause className="w-4 h-4 fill-current text-accent" />
             ) : (
-              <Play className="w-4 h-4 fill-current text-white" />
+              <Play className={`w-4 h-4 fill-current ${!showNumber && isPlaying ? 'text-accent' : 'text-white'}`} />
             )}
           </button>
         )}

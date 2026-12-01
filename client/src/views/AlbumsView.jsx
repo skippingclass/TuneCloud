@@ -159,7 +159,7 @@ export function AlbumsView({ onAlbumClick, onArtistClick }) {
         <div className="flex flex-col lg:flex-row gap-3 items-stretch lg:items-center justify-between">
           {/* Search box */}
           <div className="relative flex-1 min-w-[220px]">
-            <Search className="w-4 h-4 text-surface-500 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+            <Search className="global-search-icon w-4 h-4 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
             <input
               type="text"
               placeholder="Search albums by title or artist..."

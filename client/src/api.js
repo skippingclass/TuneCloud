@@ -5,6 +5,7 @@ export const AUTH_EXPIRED_EVENT = 'tunecloud:auth-expired';
 const authExpiredListeners = new Set();
 const trackUpdatedListeners = new Set();
 const lyricsSettingsListeners = new Set();
+const trackLyricsListeners = new Set();
 export function onTrackUpdated(listener) {
   trackUpdatedListeners.add(listener);
   return () => trackUpdatedListeners.delete(listener);
@@ -13,9 +14,18 @@ export function onLyricsSettingsChanged(listener) {
   lyricsSettingsListeners.add(listener);
   return () => lyricsSettingsListeners.delete(listener);
 }
+export function onTrackLyricsChanged(listener) {
+  trackLyricsListeners.add(listener);
+  return () => trackLyricsListeners.delete(listener);
+}
 function emitLyricsSettingsChanged() {
   lyricsSettingsListeners.forEach((fn) => {
     try { fn(); } catch {}
+  });
+}
+export function emitTrackLyricsChanged(trackId, payload = null) {
+  trackLyricsListeners.forEach((fn) => {
+    try { fn(trackId, payload); } catch {}
   });
 }
 
@@ -252,6 +262,38 @@ export const api = {
   lastfmResetTrack: (id) => fetchJson(`/lastfm/tracks/${id}`, { method: 'DELETE' }),
   lastfmBlockArtist: (id, blocked) => fetchJson(`/lastfm/artists/${id}`, { method: 'PUT', body: JSON.stringify({ blocked }) }),
   lyrics: (params, opts) => fetchJson(`/lyrics?${new URLSearchParams(params)}`, opts),
+  lyricsCandidates: (params, opts) => fetchJson(`/lyrics/candidates?${new URLSearchParams(params)}`, opts),
+  lyricsSelectMatch: async (trackId, providerId, candidateId) => {
+    const res = await fetchJson('/lyrics/select', {
+      method: 'POST',
+      body: JSON.stringify({ trackId, providerId, candidateId }),
+    });
+    emitTrackLyricsChanged(trackId, { response: res });
+    return res;
+  },
+  lyricsImport: async (trackId, content, offsetMs) => {
+    const payload = { trackId, content };
+    if (offsetMs !== undefined && offsetMs !== null) payload.offsetMs = offsetMs;
+    const res = await fetchJson('/lyrics/import', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    });
+    emitTrackLyricsChanged(trackId, { response: res });
+    return res;
+  },
+  lyricsSetOffset: async (trackId, offsetMs) => {
+    const res = await fetchJson('/lyrics/offset', {
+      method: 'PUT',
+      body: JSON.stringify({ trackId, offsetMs }),
+    });
+    emitTrackLyricsChanged(trackId, { offsetMs: res?.offsetMs ?? offsetMs });
+    return res;
+  },
+  lyricsResetOverride: async (trackId) => {
+    const res = await fetchJson(`/lyrics/override/${trackId}`, { method: 'DELETE' });
+    emitTrackLyricsChanged(trackId, { reset: true });
+    return res;
+  },
   lyricsSettings: (opts) => fetchJson('/lyrics/settings', opts),
   saveLyricsSettings: async (sources) => {
     const res = await fetchJson('/lyrics/settings', { method: 'PUT', body: JSON.stringify({ sources }) });

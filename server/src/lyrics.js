@@ -2,6 +2,7 @@ import fs from 'fs';
 import path from 'path';
 import * as mm from 'music-metadata';
 import { isWithinRoot } from './paths.js';
+import { parseTtml } from './lyrics/ttml.js';
 
 const USER_AGENT = 'TuneCloud/1.0 (https://github.com/skippingclass/TuneCloud)';
 const FETCH_TIMEOUT_MS = 4000;
@@ -113,20 +114,24 @@ function buildLocalLyricCandidates(trackPath, cleanTitle) {
   if (!trackPath || typeof trackPath !== 'string') return null;
   const dir = path.dirname(trackPath);
   const base = path.basename(trackPath, path.extname(trackPath));
-  const candidateNames = [`${base}.lrc`, `${base}.txt`];
+  const candidateNames = [`${base}.ttml`, `${base}.lrc`, `${base}.txt`];
 
   if (cleanTitle && typeof cleanTitle === 'string') {
     const trimmed = cleanTitle.trim();
     if (isSafeFilename(trimmed) && trimmed !== base) {
-      candidateNames.push(`${trimmed}.lrc`, `${trimmed}.txt`);
+      candidateNames.push(`${trimmed}.ttml`, `${trimmed}.lrc`, `${trimmed}.txt`);
     }
   }
   return { dir, candidateNames };
 }
 
-function formatLocalLyrics(rawContent) {
-  const content = String(rawContent || '').trim();
+function formatLocalLyrics(rawContent, filename = '') {
+  const content = String(rawContent || '').replace(/^\uFEFF/, '').trim();
   if (!content) return null;
+  if (filename.toLowerCase().endsWith('.ttml') || /<(?:[\w-]+:)?tt\b/i.test(content)) {
+    const ttml = parseTtml(content);
+    if (ttml) return { ...ttml, source: 'local' };
+  }
   const synced = content.includes('[') && /\d{2}:\d{2}/.test(content);
   return {
     synced,
@@ -167,7 +172,7 @@ export function readLocalLyrics(trackPath, cleanTitle) {
       const stat = fs.statSync(realCandidate);
       if (!stat.isFile() || stat.size > MAX_LYRICS_FILE_SIZE) continue;
 
-      const parsed = formatLocalLyrics(fs.readFileSync(realCandidate, 'utf8'));
+      const parsed = formatLocalLyrics(fs.readFileSync(realCandidate, 'utf8'), name);
       if (parsed) return parsed;
     } catch {}
   }
@@ -203,7 +208,7 @@ export async function readLocalLyricsAsync(trackPath, cleanTitle) {
       const stat = await fs.promises.stat(realCandidate);
       if (!stat.isFile() || stat.size > MAX_LYRICS_FILE_SIZE) continue;
 
-      const parsed = formatLocalLyrics(await fs.promises.readFile(realCandidate, 'utf8'));
+      const parsed = formatLocalLyrics(await fs.promises.readFile(realCandidate, 'utf8'), name);
       if (parsed) return parsed;
     } catch {}
   }
@@ -447,4 +452,43 @@ export async function fetchLrclibLyrics({ title, artist, album, duration }) {
   }
 
   return null;
+}
+
+export async function searchLrclibCandidates({ title, artist }) {
+  const rawTitle = tidy(title);
+  const rawArtist = tidy(artist);
+  if (!rawTitle) return [];
+
+  const splitted = splitTrackArtistAndTitle(rawArtist, rawTitle);
+  const cleanedTitle = cleanTrackTitle(splitted.title) || splitted.title;
+  const primaryArtist = extractPrimaryArtist(splitted.artist);
+  const q = `${cleanedTitle} ${primaryArtist}`.trim();
+  if (!q) return [];
+
+  const list = await fetchJsonSafe(`https://lrclib.net/api/search?q=${encodeURIComponent(q)}`);
+  if (!Array.isArray(list)) return [];
+  const out = [];
+  for (const item of list.slice(0, 10)) {
+    const id = String(item?.id || '').trim();
+    if (!/^\d+$/.test(id)) continue;
+    if (!item.syncedLyrics && !item.plainLyrics) continue;
+    out.push({
+      id,
+      providerId: 'lrclib',
+      sourceName: 'LRCLIB',
+      title: String(item.trackName || item.name || '').trim(),
+      artist: String(item.artistName || '').trim(),
+      durationSec: Number(item.duration || 0) > 0 ? Math.round(Number(item.duration)) : 0,
+      syncType: item.syncedLyrics ? 'line' : 'plain',
+    });
+  }
+  return out;
+}
+
+export async function fetchLrclibCandidate(candidateId) {
+  const id = String(candidateId || '').trim();
+  if (!/^\d+$/.test(id)) return null;
+  const data = await fetchJsonSafe(`https://lrclib.net/api/get/${encodeURIComponent(id)}`);
+  if (!data) return null;
+  return candidateToResult(data);
 }

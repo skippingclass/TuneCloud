@@ -3,21 +3,21 @@ import { requireAuth } from '../auth.js';
 import { escapeLike } from '../paths.js';
 import { buildSearchPredicate, buildSearchRank } from '../search.js';
 import { fetchLrcRedLyrics } from '../lrc-red.js';
-import { fetchSpicyLyrics, isSpicyLyricsCacheExpired } from '../spicy-lyrics.js';
+import { isSpicyLyricsCacheExpired } from '../spicy-lyrics.js';
 import {
   decorateLyricsSettings,
   effectiveLyricsCacheKey,
   getUserLyricsSources,
   saveUserLyricsSources,
 } from '../lyrics-settings.js';
+import {
+  fetchCandidateFromProvider,
+  resolveLyricsFromPipeline,
+  searchAllCandidates,
+} from '../lyrics/pipeline.js';
+import { parseImportedLyrics } from '../lyrics/lrc.js';
 import fs from 'fs';
 import path from 'path';
-import {
-  cleanTrackTitle,
-  readLocalLyricsAsync,
-  readEmbeddedLyrics,
-  fetchLrclibLyrics,
-} from '../lyrics.js';
 
 const MAX_INT32 = 2147483647;
 const TRACK_PUBLIC_COLUMNS = `t.id, t.file_name, t.file_size, t.duration, t.title, t.track_number,
@@ -1057,7 +1057,174 @@ export default async function trackRoutes(fastify) {
     return { cleared: result.rowCount || 0 };
   });
 
-  // ---- Lyrics (Cache -> User-prioritized enabled sources -> Plain fallback) ----
+  function clampOffsetMs(raw) {
+    const num = Math.round(Number(raw));
+    if (!Number.isFinite(num)) return null;
+    return Math.max(-5000, Math.min(5000, num));
+  }
+
+  function formatLyricsPayload(result, { offsetMs = 0, manualOverride = false } = {}) {
+    const out = {
+      synced: Boolean(result.synced),
+      type: result.type || (result.synced ? 'line' : 'plain'),
+      lyrics: result.lyrics,
+      source: result.source || 'lrclib',
+      offsetMs: Number.isFinite(Number(offsetMs)) ? Math.round(Number(offsetMs)) : 0,
+      manualOverride: Boolean(manualOverride),
+    };
+    const enhanced = result.enhancedLyrics ?? result.enhanced_lyrics;
+    if (enhanced) out.enhancedLyrics = enhanced;
+    const attr = result.attribution || result.provider_meta?.attribution;
+    if (attr) out.attribution = attr;
+    const rich = Array.isArray(result.richLines) && result.richLines.length > 0
+      ? result.richLines
+      : (Array.isArray(result.provider_meta?.richLines) && result.provider_meta.richLines.length > 0
+        ? result.provider_meta.richLines
+        : null);
+    if (rich) out.richLines = rich;
+    return out;
+  }
+
+  async function loadTrackMetaForLyrics(trackId) {
+    const { rows } = await query(
+      `SELECT t.file_path, t.title, t.file_name, t.duration,
+              COALESCE(t.track_artist_credit, a.name) as artist, al.title as album,
+              md5(jsonb_build_array(t.file_path,t.title,t.file_name,t.duration,
+                COALESCE(t.track_artist_credit,a.name),al.title,t.content_hash)::text) AS lyrics_key
+       FROM tracks t
+       LEFT JOIN artists a ON t.artist_id = a.id
+       LEFT JOIN albums al ON t.album_id = al.id
+       WHERE t.id = $1`,
+      [trackId]
+    );
+    return rows[0] || null;
+  }
+
+  // ---- Lyrics candidate search, manual match selection, import, offset, reset ----
+  fastify.get('/api/lyrics/candidates', { preHandler: requireAuth }, async (req, reply) => {
+    const { id, title, artist, duration } = req.query || {};
+    let trackId = id ? parseInt(id, 10) : null;
+    if (isNaN(trackId) || trackId <= 0) trackId = null;
+
+    const userSources = await getUserLyricsSources(req.user?.id);
+    const enabledSources = userSources.filter((s) => s.enabled).map((s) => s.id);
+
+    let trackMeta = {
+      title: typeof title === 'string' ? title.slice(0, 200) : '',
+      artist: typeof artist === 'string' ? artist.slice(0, 200) : '',
+      album: '',
+      duration: duration ? parseFloat(duration) : 0,
+    };
+
+    if (trackId) {
+      const row = await loadTrackMetaForLyrics(trackId);
+      if (!row) return reply.status(404).send({ error: 'Track not found' });
+      trackMeta = {
+        title: (typeof title === 'string' && title.trim()) ? title.trim().slice(0, 200) : (row.title || row.file_name || ''),
+        artist: (typeof artist === 'string' && artist.trim()) ? artist.trim().slice(0, 200) : (row.artist || ''),
+        album: row.album || '',
+        duration: row.duration || 0,
+      };
+    }
+
+    if (!trackMeta.title) {
+      return reply.status(400).send({ error: 'Track title is required' });
+    }
+
+    const candidates = await searchAllCandidates({ enabledSources, trackMeta });
+    return { candidates };
+  });
+
+  fastify.post('/api/lyrics/select', { preHandler: requireAuth }, async (req, reply) => {
+    const trackId = parseInt(req.body?.trackId, 10);
+    const providerId = typeof req.body?.providerId === 'string' ? req.body.providerId.trim() : '';
+    const candidateId = typeof req.body?.candidateId === 'string' ? req.body.candidateId.trim() : '';
+
+    if (!Number.isInteger(trackId) || trackId <= 0 || !providerId || !candidateId || candidateId.length > 256) {
+      return reply.status(400).send({ error: 'trackId, providerId, and candidateId are required' });
+    }
+
+    const row = await loadTrackMetaForLyrics(trackId);
+    if (!row) return reply.status(404).send({ error: 'Track not found' });
+
+    const trackMeta = {
+      title: row.title || row.file_name || '',
+      artist: row.artist || '',
+      album: row.album || '',
+      duration: row.duration || 0,
+    };
+
+    const result = await fetchCandidateFromProvider(providerId, candidateId, trackMeta);
+    if (!result) {
+      return reply.status(404).send({ error: 'Could not load lyrics for selected match' });
+    }
+
+    const userSources = await getUserLyricsSources(req.user?.id);
+    const trackLyricsKey = effectiveLyricsCacheKey(row.lyrics_key, userSources);
+    const savedOffset = await saveLyricsToDb(trackId, result, trackLyricsKey, { manualOverride: true });
+    return formatLyricsPayload(result, { offsetMs: savedOffset, manualOverride: true });
+  });
+
+  fastify.post('/api/lyrics/import', { preHandler: requireAuth }, async (req, reply) => {
+    const trackId = parseInt(req.body?.trackId, 10);
+    const content = typeof req.body?.content === 'string' ? req.body.content : '';
+    const hasOffset = req.body?.offsetMs !== undefined && req.body?.offsetMs !== null;
+    const offsetMs = hasOffset ? clampOffsetMs(req.body.offsetMs) : null;
+
+    if (!Number.isInteger(trackId) || trackId <= 0) {
+      return reply.status(400).send({ error: 'Valid trackId is required' });
+    }
+    if (!content.trim() || Buffer.byteLength(content, 'utf8') > 512 * 1024) {
+      return reply.status(400).send({ error: 'Lyrics content is required (max 512 KB)' });
+    }
+    if (hasOffset && offsetMs === null) {
+      return reply.status(400).send({ error: 'offsetMs must be a number between -5000 and 5000' });
+    }
+
+    const row = await loadTrackMetaForLyrics(trackId);
+    if (!row) return reply.status(404).send({ error: 'Track not found' });
+
+    const durationMs = row.duration ? Math.round(row.duration * 1000) : 0;
+    const parsed = parseImportedLyrics(content, { source: 'imported', durationMs });
+    if (!parsed) {
+      return reply.status(400).send({ error: 'Could not parse lyrics content' });
+    }
+
+    const userSources = await getUserLyricsSources(req.user?.id);
+    const trackLyricsKey = effectiveLyricsCacheKey(row.lyrics_key, userSources);
+    const savedOffset = await saveLyricsToDb(trackId, parsed, trackLyricsKey, {
+      manualOverride: true,
+      ...(offsetMs !== null ? { offsetMs } : {}),
+    });
+    return formatLyricsPayload(parsed, { offsetMs: savedOffset, manualOverride: true });
+  });
+
+  fastify.put('/api/lyrics/offset', { preHandler: requireAuth }, async (req, reply) => {
+    const trackId = parseInt(req.body?.trackId, 10);
+    const offsetMs = clampOffsetMs(req.body?.offsetMs);
+    if (!Number.isInteger(trackId) || trackId <= 0 || offsetMs === null) {
+      return reply.status(400).send({ error: 'Valid trackId and offsetMs (-5000..5000) are required' });
+    }
+    const res = await query(
+      'UPDATE track_lyrics SET offset_ms = $1, updated_at = NOW() WHERE track_id = $2 RETURNING offset_ms',
+      [offsetMs, trackId]
+    );
+    if (res.rowCount === 0) {
+      return reply.status(404).send({ error: 'No cached lyrics found for this track' });
+    }
+    return { offsetMs: res.rows[0].offset_ms };
+  });
+
+  fastify.delete('/api/lyrics/override/:trackId', { preHandler: requireAuth }, async (req, reply) => {
+    const trackId = parseInt(req.params?.trackId, 10);
+    if (!Number.isInteger(trackId) || trackId <= 0) {
+      return reply.status(400).send({ error: 'Valid trackId is required' });
+    }
+    await query('DELETE FROM track_lyrics WHERE track_id = $1', [trackId]);
+    return { reset: true };
+  });
+
+  // ---- Lyrics (Manual Override -> Cache -> User-prioritized pipeline -> Plain fallback) ----
   fastify.get('/api/lyrics', { preHandler: requireAuth }, async (req, reply) => {
     const { id, title, artist, duration } = req.query || {};
     let trackId = id ? parseInt(id, 10) : null;
@@ -1073,24 +1240,35 @@ export default async function trackRoutes(fastify) {
     let trackDuration = duration ? parseFloat(duration) : null;
     let trackAlbum = null;
     let trackLyricsKey = null;
+    let preservedOffsetMs = 0;
 
-    // 1. If trackId provided, validate track and check DB cache
+    // 1. If trackId provided, validate track and check DB cache / pinned manual override
     let cachedPlain = null;
     if (trackId) {
-      // Get track metadata from DB
-      const { rows } = await query(
-        `SELECT t.file_path, t.title, t.file_name, t.duration,
-                COALESCE(t.track_artist_credit, a.name) as artist, al.title as album,
-                md5(jsonb_build_array(t.file_path,t.title,t.file_name,t.duration,
-                  COALESCE(t.track_artist_credit,a.name),al.title,t.content_hash)::text) AS lyrics_key
-         FROM tracks t
-         LEFT JOIN artists a ON t.artist_id = a.id
-         LEFT JOIN albums al ON t.album_id = al.id
-         WHERE t.id = $1`,
+      const trackRow = await loadTrackMetaForLyrics(trackId);
+      if (!trackRow) {
+        return reply.status(404).send({ error: 'Track not found' });
+      }
+
+      // Check pinned manual override first (survives source priority changes; only cleared on explicit reset)
+      const overrideRes = await query(
+        `SELECT synced, type, lyrics, enhanced_lyrics, source, provider_meta, offset_ms, manual_override, metadata_key, updated_at
+         FROM track_lyrics WHERE track_id = $1`,
         [trackId]
       );
-      if (!rows[0]) {
-        return reply.status(404).send({ error: 'Track not found' });
+      const existingRow = overrideRes.rows[0] || null;
+      if (existingRow) {
+        preservedOffsetMs = Number(existingRow.offset_ms || 0) || 0;
+      }
+      if (existingRow?.manual_override) {
+        if (existingRow.source === 'spicy_lyrics' && isSpicyLyricsCacheExpired(existingRow.updated_at)) {
+          await query("DELETE FROM track_lyrics WHERE track_id = $1 AND source = 'spicy_lyrics'", [trackId]).catch(() => {});
+        } else {
+          return formatLyricsPayload(existingRow, {
+            offsetMs: existingRow.offset_ms || 0,
+            manualOverride: true,
+          });
+        }
       }
 
       if (enabledSources.length === 0) {
@@ -1098,16 +1276,14 @@ export default async function trackRoutes(fastify) {
       }
 
       // Strictly use DB metadata when id is provided
-      trackPath = rows[0].file_path;
-      trackTitle = rows[0].title || rows[0].file_name;
-      trackArtist = rows[0].artist || null;
-      trackDuration = rows[0].duration || null;
-      trackAlbum = rows[0].album || null;
-      trackLyricsKey = effectiveLyricsCacheKey(rows[0].lyrics_key, userSources);
-      const cached = await query(
-        'SELECT synced, type, lyrics, enhanced_lyrics, source, provider_meta, updated_at FROM track_lyrics WHERE track_id = $1 AND metadata_key = $2',
-        [trackId, trackLyricsKey]);
-      let cachedRow = cached.rows[0] || null;
+      trackPath = trackRow.file_path;
+      trackTitle = trackRow.title || trackRow.file_name;
+      trackArtist = trackRow.artist || null;
+      trackDuration = trackRow.duration || null;
+      trackAlbum = trackRow.album || null;
+      trackLyricsKey = effectiveLyricsCacheKey(trackRow.lyrics_key, userSources);
+
+      let cachedRow = existingRow && existingRow.metadata_key === trackLyricsKey ? existingRow : null;
       if (cachedRow?.source === 'spicy_lyrics' && isSpicyLyricsCacheExpired(cachedRow.updated_at)) {
         await query(
           "DELETE FROM track_lyrics WHERE track_id = $1 AND source = 'spicy_lyrics'",
@@ -1116,7 +1292,7 @@ export default async function trackRoutes(fastify) {
         cachedRow = null;
       }
       if (cachedRow?.synced && enabledSet.has(cachedRow.source)) {
-        let { synced, type, lyrics, enhanced_lyrics: enhancedLyrics, source, provider_meta: providerMeta } = cachedRow;
+        let { synced, type, lyrics, enhanced_lyrics: enhancedLyrics, source, provider_meta: providerMeta, offset_ms: offsetMs } = cachedRow;
         // One-time backfill for pre-migration lrc.red rows that had word timestamps stripped.
         if (source === 'lrc.red' && enhancedLyrics === null && trackTitle) {
           const refreshed = await fetchLrcRedLyrics({
@@ -1130,13 +1306,10 @@ export default async function trackRoutes(fastify) {
             );
           }
         }
-        const out = { synced, type, lyrics, source };
-        if (enhancedLyrics) out.enhancedLyrics = enhancedLyrics;
-        if (providerMeta?.attribution) out.attribution = providerMeta.attribution;
-        if (Array.isArray(providerMeta?.richLines) && providerMeta.richLines.length > 0) {
-          out.richLines = providerMeta.richLines;
-        }
-        return out;
+        return formatLyricsPayload(
+          { synced, type, lyrics, enhancedLyrics, source, provider_meta: providerMeta },
+          { offsetMs: offsetMs || 0, manualOverride: false }
+        );
       }
       if (cachedRow?.lyrics?.trim() && enabledSet.has(cachedRow.source)) {
         cachedPlain = cachedRow;
@@ -1145,15 +1318,15 @@ export default async function trackRoutes(fastify) {
       return reply.status(404).send({ error: 'Lyrics not found' });
     }
 
-    const cleanTitle = cleanTrackTitle(trackTitle);
-
     // Avoid re-querying external providers when cached plain lyrics were already fetched recently.
-    const recentExternalPlain = cachedPlain
-      && (cachedPlain.source === 'lrclib' || cachedPlain.source === 'lrc.red' || cachedPlain.source === 'spicy_lyrics')
+    const EXTERNAL_PLAIN_SOURCES = new Set(['lrclib', 'lrc.red', 'spicy_lyrics', 'amll', 'unison', 'netease', 'kugou', 'qqmusic']);
+    const recentExternalPlain = Boolean(
+      cachedPlain
+      && EXTERNAL_PLAIN_SOURCES.has(cachedPlain.source)
       && cachedPlain.updated_at
-      && (Date.now() - new Date(cachedPlain.updated_at).getTime() < 7 * 24 * 60 * 60 * 1000);
+      && (Date.now() - new Date(cachedPlain.updated_at).getTime() < 7 * 24 * 60 * 60 * 1000)
+    );
 
-    let firstPlain = null;
     const trackMeta = {
       title: trackTitle,
       artist: trackArtist,
@@ -1161,49 +1334,34 @@ export default async function trackRoutes(fastify) {
       duration: trackDuration,
     };
 
-    for (const sourceId of enabledSources) {
-      let result = null;
-      if (sourceId === 'local') {
-        if (trackPath) result = await readLocalLyricsAsync(trackPath, cleanTitle);
-      } else if (sourceId === 'embedded') {
-        if (trackPath) result = await readEmbeddedLyrics(trackPath);
-      } else if (sourceId === 'spicy_lyrics') {
-        if (trackTitle && !recentExternalPlain) result = await fetchSpicyLyrics(trackMeta);
-      } else if (sourceId === 'lrc.red') {
-        if (trackTitle && !recentExternalPlain) result = await fetchLrcRedLyrics(trackMeta);
-      } else if (sourceId === 'lrclib') {
-        if (trackTitle && !recentExternalPlain) result = await fetchLrclibLyrics(trackMeta);
-      }
+    const resolved = await resolveLyricsFromPipeline({
+      enabledSources,
+      trackPath,
+      trackMeta,
+      recentExternalPlain,
+    });
 
-      if (!result) continue;
-      if (result.synced) {
-        if (trackId) await saveLyricsToDb(trackId, result, trackLyricsKey);
-        return result;
-      }
-      if (!firstPlain) firstPlain = result;
+    if (resolved?.synced) {
+      const savedOffset = trackId
+        ? await saveLyricsToDb(trackId, resolved, trackLyricsKey)
+        : preservedOffsetMs;
+      return formatLyricsPayload(resolved, { offsetMs: savedOffset, manualOverride: false });
     }
 
     // Fall back to the highest-priority plain lyrics (or cached plain).
-    const bestPlain = firstPlain || cachedPlain;
+    const bestPlain = resolved || cachedPlain;
     if (bestPlain) {
+      let savedOffset = preservedOffsetMs;
       if (trackId && bestPlain !== cachedPlain) {
-        await saveLyricsToDb(trackId, bestPlain, trackLyricsKey);
+        savedOffset = await saveLyricsToDb(trackId, bestPlain, trackLyricsKey);
       }
-      const out = {
-        synced: Boolean(bestPlain.synced),
-        type: bestPlain.type || 'plain',
-        lyrics: bestPlain.lyrics,
-        source: bestPlain.source,
-      };
-      const attr = bestPlain.attribution || bestPlain.provider_meta?.attribution;
-      if (attr) out.attribution = attr;
-      return out;
+      return formatLyricsPayload(bestPlain, { offsetMs: savedOffset, manualOverride: false });
     }
 
     return reply.status(404).send({ error: 'Lyrics not found' });
   });
 
-  async function saveLyricsToDb(trackId, result, metadataKey) {
+  async function saveLyricsToDb(trackId, result, metadataKey, { manualOverride = false, offsetMs = undefined } = {}) {
     try {
       const enhancedValue =
         typeof result.enhancedLyrics === 'string'
@@ -1215,9 +1373,12 @@ export default async function trackRoutes(fastify) {
       if (result.attribution) meta.attribution = result.attribution;
       if (Array.isArray(result.richLines) && result.richLines.length > 0) meta.richLines = result.richLines;
       const providerMeta = Object.keys(meta).length > 0 ? JSON.stringify(meta) : null;
-      await query(
-        `INSERT INTO track_lyrics (track_id, synced, type, lyrics, enhanced_lyrics, source, provider_meta, metadata_key, updated_at)
-         VALUES ($1, $2, $3, $4, $5, $6, $7::jsonb, $8, NOW())
+      const hasExplicitOffset = offsetMs !== undefined && offsetMs !== null;
+      const offsetParam = hasExplicitOffset ? offsetMs : 0;
+
+      const res = await query(
+        `INSERT INTO track_lyrics (track_id, synced, type, lyrics, enhanced_lyrics, source, provider_meta, metadata_key, offset_ms, manual_override, updated_at)
+         VALUES ($1, $2, $3, $4, $5, $6, $7::jsonb, $8, $9, $10, NOW())
          ON CONFLICT (track_id) DO UPDATE SET
            synced = EXCLUDED.synced,
            type = EXCLUDED.type,
@@ -1226,9 +1387,27 @@ export default async function trackRoutes(fastify) {
            source = EXCLUDED.source,
            provider_meta = EXCLUDED.provider_meta,
            metadata_key = EXCLUDED.metadata_key,
-           updated_at = NOW()`,
-        [trackId, !!result.synced, result.type || 'plain', result.lyrics, enhancedValue, result.source || 'lrclib', providerMeta, metadataKey]
+           offset_ms = CASE WHEN $11 THEN EXCLUDED.offset_ms ELSE track_lyrics.offset_ms END,
+           manual_override = EXCLUDED.manual_override,
+           updated_at = NOW()
+         RETURNING offset_ms`,
+        [
+          trackId,
+          !!result.synced,
+          result.type || 'plain',
+          result.lyrics,
+          enhancedValue,
+          result.source || 'lrclib',
+          providerMeta,
+          metadataKey,
+          offsetParam,
+          Boolean(manualOverride),
+          hasExplicitOffset,
+        ]
       );
-    } catch {}
+      return Number(res.rows[0]?.offset_ms || 0) || 0;
+    } catch {
+      return Number(offsetMs || 0) || 0;
+    }
   }
 }
