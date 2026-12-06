@@ -235,7 +235,7 @@ async function readFolderCover(tracks, { dirEntriesCache = null, realRoots = nul
 }
 
 function folderStatePath(albumId) {
-  return path.join(COVERS_DIR, `album_${albumId}.folder.json`);
+  return path.join(getCoversDir(), `album_${albumId}.folder.json`);
 }
 
 // Compare sidecar artwork independently of audio mtimes. Older caches are refreshed once.
@@ -552,6 +552,6 @@ export async function extractAllMissingCovers(optionsOrIds = null) {
 }
 
 export function coverUrl(filename) {
-  const filepath = path.join(COVERS_DIR, path.basename(filename.split('?')[0]));
+  const filepath = path.join(getCoversDir(), path.basename(filename.split('?')[0]));
   return fs.existsSync(filepath) ? filepath : null;
 }

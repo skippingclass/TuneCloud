@@ -177,10 +177,7 @@ export default async function tagRoutes(fastify) {
           );
           const { rows: updated } = await client.query('SELECT album_id FROM tracks WHERE id = $1', [trackId]);
           await refreshAlbumsMetadata(client, new Set([rows[0].album_id, updated[0]?.album_id]), { transactionActive: true });
-          const lyricsIdentityChanged = updates.title !== undefined || updates.artist !== undefined || updates.album !== undefined;
-          if (lyricsIdentityChanged) {
-            await client.query('DELETE FROM track_lyrics WHERE track_id = $1 AND NOT manual_override', [trackId]);
-          }
+          await client.query('DELETE FROM track_lyrics WHERE track_id = $1 AND NOT COALESCE(manual_override, false)', [trackId]);
           await client.query('COMMIT');
           committed = true;
           // Refresh art after releasing DB row locks; an artwork failure must never

@@ -263,7 +263,13 @@ export async function processAccount(userId, request = lastfmRequest) {
     }
     result = items;
   } catch (error) {
-    if (!(error instanceof LastfmError)) throw error;
+    if (!(error instanceof LastfmError)) {
+      await query(
+        `UPDATE lastfm_outbox SET next_attempt_at=now(), updated_at=now() WHERE id=ANY($1::bigint[]) AND status='pending'`,
+        [entries.map(e => e.id)]
+      ).catch(() => {});
+      throw error;
+    }
     deliveryError = error;
   }
 
