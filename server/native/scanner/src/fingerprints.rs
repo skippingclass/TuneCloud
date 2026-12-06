@@ -216,17 +216,12 @@ impl DigestState {
                 self.audio = Some(self.content.clone());
                 self.content.update(&chunk[split..]);
             } else {
-                if self.offset == self.tail_start
-                    && self.audio.is_none()
-                    && self.bounds.check_id3v1
+                if self.offset == self.tail_start && self.audio.is_none() && self.bounds.check_id3v1
                 {
                     self.audio = Some(self.content.clone());
                 }
                 self.content.update(chunk);
-                if chunk_end == self.tail_start
-                    && self.audio.is_none()
-                    && self.bounds.check_id3v1
-                {
+                if chunk_end == self.tail_start && self.audio.is_none() && self.bounds.check_id3v1 {
                     self.audio = Some(self.content.clone());
                 }
             }
@@ -719,7 +714,10 @@ mod tests {
 
         let result = hashes(&full);
         assert_eq!(result.content_hash.as_deref(), Some(digest(&full).as_str()));
-        assert_eq!(result.audio_hash.as_deref(), Some(digest(&payload).as_str()));
+        assert_eq!(
+            result.audio_hash.as_deref(),
+            Some(digest(&payload).as_str())
+        );
         assert_eq!(result.audio_payload_size, BUFFER_SIZE as u64);
     }
 }
