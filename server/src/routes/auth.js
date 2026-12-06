@@ -10,7 +10,7 @@ import {
   clearStreamCookie,
   requireAdmin,
   encryptSubsonicSecret,
-  decryptSubsonicSecret,
+  needsSubsonicSecretRefresh,
 } from '../auth.js';
 import { accountLoginAllowed, recordLoginFailure } from '../security.js';
 
@@ -36,12 +36,18 @@ export default async function authRoutes(fastify) {
     }
 
     const passwordHash = await hashPassword(password);
-    await query(
-      'INSERT INTO users (username, password_hash, subsonic_secret) VALUES ($1, $2, $3)',
-      [cleanUsername, passwordHash, encryptSubsonicSecret(password)]
-    );
-
-    return { success: true, username: cleanUsername };
+    try {
+      const { rows } = await query(
+        'INSERT INTO users (username, password_hash, subsonic_secret) VALUES ($1, $2, $3) RETURNING id',
+        [cleanUsername, passwordHash, encryptSubsonicSecret(password)]
+      );
+      return { success: true, id: rows[0]?.id, username: cleanUsername };
+    } catch (err) {
+      if (err?.code === '23505') {
+        return reply.status(409).send({ error: 'Username already exists' });
+      }
+      throw err;
+    }
   });
 
   fastify.post(
@@ -75,8 +81,8 @@ export default async function authRoutes(fastify) {
         return reply.status(401).send({ error: 'Invalid username or password' });
       }
 
-      // Backfill (or refresh after JWT_SECRET rotation) the Subsonic secret.
-      if (process.env.SUBSONIC_ENCRYPTION_KEY || decryptSubsonicSecret(user.subsonic_secret) !== password) {
+      // Backfill (or refresh after JWT_SECRET/SUBSONIC_ENCRYPTION_KEY rotation) the Subsonic secret.
+      if (needsSubsonicSecretRefresh(user.subsonic_secret, password)) {
         await query('UPDATE users SET subsonic_secret = $1 WHERE id = $2', [
           encryptSubsonicSecret(password),
           user.id,

@@ -1,6 +1,6 @@
 import crypto from 'crypto';
 import { query } from '../db.js';
-import { verifyPassword, decryptSubsonicSecret, encryptSubsonicSecret } from '../auth.js';
+import { verifyPassword, decryptSubsonicSecret, encryptSubsonicSecret, needsSubsonicSecretRefresh } from '../auth.js';
 import { accountLoginAllowed, recordLoginFailure, ipAuthAllowed, recordIpAuthFailure } from '../security.js';
 import { ErrorCode } from './response.js';
 
@@ -55,7 +55,7 @@ export async function authenticate(params, clientIp = null) {
   } else {
     const clear = decodePassword(String(p));
     if (Buffer.byteLength(clear) > 72 || !(await verifyPassword(clear, user.password_hash))) return fail();
-    if (process.env.SUBSONIC_ENCRYPTION_KEY || decryptSubsonicSecret(user.subsonic_secret) !== clear) {
+    if (needsSubsonicSecretRefresh(user.subsonic_secret, clear)) {
       await query('UPDATE users SET subsonic_secret = $1 WHERE id = $2', [encryptSubsonicSecret(clear), user.id]);
     }
   }

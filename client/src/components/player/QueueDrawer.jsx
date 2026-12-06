@@ -85,22 +85,27 @@ export function QueueDrawer({ onGoToAlbum, onGoToArtist }) {
     setMenu(null);
     if (mobile) setIsQueueOpen(false);
   };
-  const artistLinks = (track, className = '') => <span className={className}>
-    {track.artist ? parseArtistTokens(track.artist).map((part, index) => {
-      if (index % 2) return part;
-      const name = part.trim();
-      if (!name) return null;
-      const artist = { id: index === 0 ? track.artist_id : undefined, name };
-      return <a key={index} className="queue-artist-link" href={`/artist/${encodeURIComponent(artist.id || name)}`}
-        title={`Go to artist: ${name}`} onDoubleClick={event => event.stopPropagation()}
-        onClick={event => {
-          event.stopPropagation();
-          if (!onGoToArtist || event.ctrlKey || event.metaKey || event.shiftKey || event.altKey || event.button > 0) return;
-          event.preventDefault();
-          navigateToArtist(artist);
-        }}>{part}</a>;
-    }) : 'Unknown artist'}
-  </span>;
+  const artistLinks = (track, className = '') => {
+    const references = Array.isArray(track.metadata?.artists) ? track.metadata.artists : (Array.isArray(track.artists) ? track.artists : []);
+    return <span className={className}>
+      {track.artist ? parseArtistTokens(track.artist, references).map((part, index) => {
+        if (index % 2) return part;
+        const name = part.trim();
+        if (!name) return null;
+        const ref = references.find(a => a?.name?.trim().toLowerCase() === name.toLowerCase());
+        const targetId = ref?.id ?? (index === 0 && (!track.primary_artist || track.primary_artist.trim().toLowerCase() === name.toLowerCase()) ? track.artist_id : undefined);
+        const artist = { id: targetId, name };
+        return <a key={index} className="queue-artist-link" href={`/artist/${encodeURIComponent(artist.id || name)}`}
+          title={`Go to artist: ${name}`} onDoubleClick={event => event.stopPropagation()}
+          onClick={event => {
+            event.stopPropagation();
+            if (!onGoToArtist || event.ctrlKey || event.metaKey || event.shiftKey || event.altKey || event.button > 0) return;
+            event.preventDefault();
+            navigateToArtist(artist);
+          }}>{part}</a>;
+      }) : 'Unknown artist'}
+    </span>;
+  };
   const openMenu = (index, event, context = false) => {
     event.preventDefault();
     event.stopPropagation();

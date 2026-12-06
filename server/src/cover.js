@@ -8,7 +8,25 @@ import sharp from 'sharp';
 import { query } from './db.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
-const COVERS_DIR = path.resolve(process.env.COVERS_DIR || path.join(__dirname, '../covers'));
+function getCoversDir() {
+  return path.resolve(process.env.COVERS_DIR || path.join(__dirname, '../covers'));
+}
+const MIME_TO_EXT = {
+  'image/jpeg': 'jpg',
+  'image/jpg': 'jpg',
+  'image/pjpeg': 'jpg',
+  'image/png': 'png',
+  'image/x-png': 'png',
+  'image/webp': 'webp',
+  'image/gif': 'gif',
+  'image/avif': 'avif',
+  'image/bmp': 'bmp',
+  'image/x-ms-bmp': 'bmp',
+};
+function safeCoverExtension(format) {
+  const mime = String(format || '').split(';')[0].trim().toLowerCase();
+  return MIME_TO_EXT[mime] || 'jpg';
+}
 const COVER_NAMES = [
   'cover.jpg', 'cover.jpeg', 'cover.png', 'Cover.jpg', 'Cover.png',
   'folder.jpg', 'folder.png', 'Folder.jpg', 'Folder.png',
@@ -75,7 +93,11 @@ export async function sendCoverFile(req, reply, file, size) {
     if (!Number.isInteger(pixels) || pixels < 1 || pixels > 2048) return reply.code(400).send({ error: 'Image size must be between 1 and 2048' });
     try {
       const buffer = await sharp(file, { limitInputPixels: 64000000 }).rotate().resize(pixels, pixels, { fit: 'inside', withoutEnlargement: true }).jpeg().toBuffer();
-      return reply.header('Cache-Control', 'no-cache').type('image/jpeg').send(buffer);
+      return reply
+        .header('Cache-Control', 'no-cache')
+        .header('Cross-Origin-Resource-Policy', 'cross-origin')
+        .type('image/jpeg')
+        .send(buffer);
     } catch { return reply.code(404).send({ error: 'Image cannot be decoded' }); }
   }
   reply.header('Cache-Control', 'no-cache').header('Cross-Origin-Resource-Policy', 'cross-origin');
@@ -94,7 +116,7 @@ export async function resolveCoverFile(filePath, { allowMusic = false, realRoots
       }
       return null;
     }
-    const roots = [COVERS_DIR, ...(allowMusic && process.env.MUSIC_DIR ? [process.env.MUSIC_DIR] : [])];
+    const roots = [getCoversDir(), ...(allowMusic && process.env.MUSIC_DIR ? [process.env.MUSIC_DIR] : [])];
     for (const dir of roots) {
       try {
         const rel = path.relative(await fsp.realpath(dir), physical);
@@ -106,7 +128,7 @@ export async function resolveCoverFile(filePath, { allowMusic = false, realRoots
 }
 
 async function resolveAllowedRoots(allowMusic) {
-  const roots = [COVERS_DIR, ...(allowMusic && process.env.MUSIC_DIR ? [process.env.MUSIC_DIR] : [])];
+  const roots = [getCoversDir(), ...(allowMusic && process.env.MUSIC_DIR ? [process.env.MUSIC_DIR] : [])];
   const resolved = [];
   for (const dir of roots) {
     try { resolved.push(await fsp.realpath(dir)); } catch {}
@@ -115,21 +137,22 @@ async function resolveAllowedRoots(allowMusic) {
 }
 
 export async function initCoversDir() {
-  await fsp.mkdir(COVERS_DIR, { recursive: true });
+  await fsp.mkdir(getCoversDir(), { recursive: true });
 }
 
 async function readExistingCoversSet() {
   try {
-    return new Set(await fsp.readdir(COVERS_DIR));
+    return new Set(await fsp.readdir(getCoversDir()));
   } catch {
     return null;
   }
 }
 
 async function saveCoverBuffer(buffer, format, prefix, existingSet = null) {
-  const ext = format?.split('/')[1] || 'jpg';
+  const coversDir = getCoversDir();
+  const ext = safeCoverExtension(format);
   const filename = `${prefix}.${ext}`;
-  const targetPath = path.join(COVERS_DIR, filename);
+  const targetPath = path.join(coversDir, filename);
   const staged = `${targetPath}.${crypto.randomUUID()}.tmp`;
   try { await fsp.writeFile(staged, buffer); await fsp.rename(staged, targetPath); }
   finally { await fsp.unlink(staged).catch(() => {}); }
@@ -139,7 +162,7 @@ async function saveCoverBuffer(buffer, format, prefix, existingSet = null) {
     if (altExt !== ext) {
       const altName = `${prefix}.${altExt}`;
       if (!existingSet || existingSet.has(altName)) {
-        try { await fsp.unlink(path.join(COVERS_DIR, altName)); } catch {}
+        try { await fsp.unlink(path.join(coversDir, altName)); } catch {}
         existingSet?.delete(altName);
       }
     }
@@ -150,10 +173,11 @@ async function saveCoverBuffer(buffer, format, prefix, existingSet = null) {
 }
 
 async function deleteCoverFile(prefix, existingSet = null) {
+  const coversDir = getCoversDir();
   for (const ext of COVER_EXTENSIONS) {
     const name = `${prefix}.${ext}`;
     if (!existingSet || existingSet.has(name)) {
-      try { await fsp.unlink(path.join(COVERS_DIR, name)); } catch {}
+      try { await fsp.unlink(path.join(coversDir, name)); } catch {}
       existingSet?.delete(name);
     }
   }
@@ -310,18 +334,24 @@ async function extractAlbumArtwork(albumId, context = null) {
     const preScanned = scanCoverSessionActive ? scannedTrackMeta.get(t.file_path) : undefined;
     if (preScanned !== undefined) {
       if (preScanned.readable) {
-        readableTracks.add(t.id);
         if (preScanned.hash) {
           const blob = await resolveBlobForHash(preScanned.hash, localAlbumBlobs);
           if (blob?.buffer) {
+            readableTracks.add(t.id);
             trackPictures.set(t.id, { buffer: blob.buffer, format: blob.format, hash: preScanned.hash });
             const existing = hashCounts.get(preScanned.hash);
             if (existing) existing.count++;
             else hashCounts.set(preScanned.hash, { count: 1, buffer: blob.buffer, format: blob.format });
+            continue;
           }
+          // Evicted blob failed to reload from samplePath: fall through and parse t.file_path directly.
+        } else {
+          readableTracks.add(t.id);
+          continue;
         }
+      } else {
+        continue;
       }
-      continue;
     }
 
     try {
@@ -477,7 +507,7 @@ export async function extractAllMissingCovers(optionsOrIds = null) {
   const sql = `
     SELECT DISTINCT al.id
     FROM albums al
-    JOIN tracks t ON t.album_id = al.id
+    JOIN tracks t ON t.album_id = al.id AND t.missing_since IS NULL
     ${whereClause} ${andClause}
     ORDER BY al.id ASC
   `;

@@ -51,9 +51,10 @@ export function MoreByArtist({ artist, albumId, onGoToAlbum, onGoToArtist }) {
     const controller = new AbortController();
     playRequest.current = controller;
     try {
-      const tracks = await api.album(release.id, { signal: controller.signal });
+      const rawTracks = await api.album(release.id, { signal: controller.signal });
       if (controller.signal.aborted) return;
-      const available = tracks.filter(track => track.available !== false);
+      const list = Array.isArray(rawTracks) ? rawTracks : rawTracks?.tracks || [];
+      const available = list.filter(track => track.available !== false);
       if (available.length) playTrack(available[0], available);
       else toast('No available tracks in this release', 'error');
     } catch {

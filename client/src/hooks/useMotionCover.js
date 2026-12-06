@@ -37,6 +37,9 @@ async function fetchAlbumMotionMeta(albumId) {
         squareUrl: data?.squareUrl || null,
         tallUrl: data?.tallUrl || null,
       };
+      if (motionMetaCache.size >= 200 && !motionMetaCache.has(albumId)) {
+        motionMetaCache.delete(motionMetaCache.keys().next().value);
+      }
       motionMetaCache.set(albumId, normalized);
       return normalized;
     })
@@ -54,29 +57,30 @@ export function useMotionCover(albumId, { variant = 'square', enabled = true } =
   const validId = Number.isSafeInteger(numericId) && numericId > 0 ? numericId : null;
   const active = Boolean(enabled && validId && !prefersReducedMotion());
 
-  const [meta, setMeta] = useState(() =>
-    active && motionMetaCache.has(validId) ? motionMetaCache.get(validId) : null
+  const [state, setState] = useState(() =>
+    active && motionMetaCache.has(validId) ? { albumId: validId, meta: motionMetaCache.get(validId) } : { albumId: null, meta: null }
   );
 
   useEffect(() => {
     if (!active) {
-      setMeta(null);
+      setState({ albumId: null, meta: null });
       return undefined;
     }
     if (motionMetaCache.has(validId)) {
-      setMeta(motionMetaCache.get(validId));
+      setState({ albumId: validId, meta: motionMetaCache.get(validId) });
       return undefined;
     }
-    setMeta(null);
+    setState({ albumId: validId, meta: null });
     let cancelled = false;
     fetchAlbumMotionMeta(validId).then((result) => {
-      if (!cancelled) setMeta(result);
+      if (!cancelled) setState({ albumId: validId, meta: result });
     });
     return () => {
       cancelled = true;
     };
   }, [active, validId]);
 
+  const meta = active && state.albumId === validId ? state.meta : null;
   const videoUrl = active ? pickMotionUrl(meta, variant) : null;
   const isTall = Boolean(active && variant === 'tall' && meta?.tallUrl && videoUrl === meta.tallUrl);
 

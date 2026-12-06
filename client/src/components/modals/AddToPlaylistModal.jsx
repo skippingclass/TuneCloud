@@ -102,7 +102,11 @@ export function AddToPlaylistModal({ track, onClose, onPlaylistCreated }) {
               Add to Playlist
             </h2>
             <p className="text-xs text-surface-400 truncate">
-              {selectedTracks.length > 1 ? `${selectedTracks.length} selected tracks` : track ? `${track.title || track.file_name} — ${track.artist || 'Unknown'}` : 'Select playlist'}
+              {selectedTracks.length > 1
+                ? `${selectedTracks.length} selected tracks`
+                : selectedTracks[0]
+                  ? `${selectedTracks[0].title || selectedTracks[0].file_name} — ${selectedTracks[0].artist || 'Unknown'}`
+                  : 'Select playlist'}
             </p>
           </div>
           <button

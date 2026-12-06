@@ -2,6 +2,9 @@ import fs from 'fs';
 import fsp from 'fs/promises';
 import path from 'path';
 import { fileURLToPath } from 'url';
+import { bearerToken, sessionUser } from '../auth.js';
+import { parseIntParam } from '../paths.js';
+import { parseRange } from '../streaming.js';
 import { resolveCoverFile, sendCoverFile } from '../cover.js';
 import { resolveArtistCover } from '../artist-cover.js';
 import { getAlbumMotionMeta, resolveAlbumMotionFile } from '../motion-cover.js';
@@ -12,6 +15,16 @@ function getCoversDir() {
 }
 
 const ALLOWED_COVER_EXTS = new Set(['.jpg', '.jpeg', '.png', '.webp', '.gif', '.avif', '.bmp']);
+
+async function isAuthenticatedCaller(req) {
+  const token = bearerToken(req);
+  if (!token) return false;
+  try {
+    return Boolean(await sessionUser(token, 'access'));
+  } catch {
+    return false;
+  }
+}
 
 async function serveCover(req, reply, filename, { allowMusic = true } = {}) {
   const clean = String(filename || '').split('?')[0];
@@ -34,7 +47,7 @@ async function sendMotionMp4(req, reply, filepath) {
     return reply.status(404).send({ error: 'No animated cover' });
   }
   const fileSize = stat.size;
-  const range = req.headers.range;
+  const parsedRange = parseRange(req.headers.range, fileSize);
 
   reply
     .header('Accept-Ranges', 'bytes')
@@ -42,28 +55,12 @@ async function sendMotionMp4(req, reply, filepath) {
     .header('Cross-Origin-Resource-Policy', 'cross-origin')
     .type('video/mp4');
 
-  if (range && typeof range === 'string') {
-    const match = /^bytes=(\d*)-(\d*)$/i.exec(range.trim());
-    if (!match) {
-      return reply.code(416).header('Content-Range', `bytes */${fileSize}`).send();
-    }
-    let start;
-    let end;
-    if (match[1] === '' && match[2] !== '') {
-      const suffix = Number(match[2]);
-      if (!Number.isSafeInteger(suffix) || suffix <= 0) {
-        return reply.code(416).header('Content-Range', `bytes */${fileSize}`).send();
-      }
-      start = Math.max(0, fileSize - suffix);
-      end = fileSize - 1;
-    } else {
-      start = Number(match[1]);
-      end = match[2] !== '' ? Number(match[2]) : fileSize - 1;
-    }
-    if (!Number.isSafeInteger(start) || !Number.isSafeInteger(end) || start < 0 || start >= fileSize || end < start) {
-      return reply.code(416).header('Content-Range', `bytes */${fileSize}`).send();
-    }
-    end = Math.min(end, fileSize - 1);
+  if (parsedRange?.invalid) {
+    return reply.code(416).header('Content-Range', `bytes */${fileSize}`).send();
+  }
+
+  if (parsedRange) {
+    const { start, end } = parsedRange;
     const chunkSize = end - start + 1;
     return reply
       .code(206)
@@ -75,44 +72,61 @@ async function sendMotionMp4(req, reply, filepath) {
   return reply.header('Content-Length', fileSize).send(fs.createReadStream(filepath));
 }
 
+const PUBLIC_COVER_RATE_LIMIT = { rateLimit: { max: 600, timeWindow: '1 minute' } };
+const LOOKUP_COVER_RATE_LIMIT = { rateLimit: { max: 120, timeWindow: '1 minute' } };
+
 export default async function coverRoutes(fastify) {
-  fastify.get('/api/cover/artist/:id', async (req, reply) => {
-    const allowExternal = req.query.external !== 'false';
+  fastify.get('/api/cover/artist/:id', { config: LOOKUP_COVER_RATE_LIMIT }, async (req, reply) => {
+    const artistId = parseIntParam(req.params.id, { allowZero: false });
+    if (artistId === null) return reply.code(400).send({ error: 'Invalid ID' });
+    const authed = await isAuthenticatedCaller(req);
+    // Keep cached/local artist covers public, but require auth to trigger outbound Spotify/Deezer lookups.
+    const allowExternal = authed && req.query.external !== 'false';
     const allowAlbumFallback = req.query.fallback !== 'none';
-    const filepath = await resolveArtistCover(req.params.id, { allowExternal, allowAlbumFallback });
+    const filepath = await resolveArtistCover(artistId, { allowExternal, allowAlbumFallback });
     if (!filepath) return reply.code(404).send({ error: 'No cover' });
     return sendCoverFile(req, reply, filepath, req.query.size);
   });
 
-  fastify.get('/api/cover/album/:id/motion', async (req, reply) => {
-    const meta = await getAlbumMotionMeta(req.params.id);
+  fastify.get('/api/cover/album/:id/motion', { config: LOOKUP_COVER_RATE_LIMIT }, async (req, reply) => {
+    const albumId = parseIntParam(req.params.id, { allowZero: false });
+    if (albumId === null) return reply.code(400).send({ error: 'Invalid ID' });
+    const authed = await isAuthenticatedCaller(req);
+    const meta = await getAlbumMotionMeta(albumId, { allowExternal: authed });
     reply.header('Cache-Control', meta.available ? 'public, max-age=3600' : 'public, max-age=600');
     return reply.send(meta);
   });
 
-  fastify.get('/api/cover/album/:id/motion.mp4', async (req, reply) => {
+  fastify.get('/api/cover/album/:id/motion.mp4', { config: PUBLIC_COVER_RATE_LIMIT }, async (req, reply) => {
+    const albumId = parseIntParam(req.params.id, { allowZero: false });
+    if (albumId === null) return reply.code(400).send({ error: 'Invalid ID' });
     const variant = req.query.variant === 'tall' ? 'tall' : 'square';
-    const filepath = await resolveAlbumMotionFile(req.params.id, { variant });
+    const authed = await isAuthenticatedCaller(req);
+    const filepath = await resolveAlbumMotionFile(albumId, { variant, allowExternal: authed });
     if (!filepath) {
       return reply.status(404).send({ error: 'No animated cover' });
     }
     return sendMotionMp4(req, reply, filepath);
   });
 
-  fastify.get('/api/cover/album/:id', async (req, reply) => {
+  fastify.get('/api/cover/album/:id', { config: PUBLIC_COVER_RATE_LIMIT }, async (req, reply) => {
+    const albumId = parseIntParam(req.params.id, { allowZero: false });
+    if (albumId === null) return reply.code(400).send({ error: 'Invalid ID' });
     const { default: db } = await import('../db.js');
-    const { rows } = await db.query('SELECT cover_path FROM albums WHERE id = $1', [req.params.id]);
+    const { rows } = await db.query('SELECT cover_path FROM albums WHERE id = $1', [albumId]);
     if (!rows[0]?.cover_path) {
       return reply.status(404).send({ error: 'No cover' });
     }
     return serveCover(req, reply, rows[0].cover_path);
   });
 
-  fastify.get('/api/cover/track/:id', async (req, reply) => {
+  fastify.get('/api/cover/track/:id', { config: PUBLIC_COVER_RATE_LIMIT }, async (req, reply) => {
+    const trackId = parseIntParam(req.params.id, { allowZero: false });
+    if (trackId === null) return reply.code(400).send({ error: 'Invalid ID' });
     const { default: db } = await import('../db.js');
     const { rows } = await db.query(
       'SELECT COALESCE(t.cover_path, al.cover_path) as cover_path FROM tracks t LEFT JOIN albums al ON t.album_id = al.id WHERE t.id = $1',
-      [req.params.id]
+      [trackId]
     );
     if (!rows[0]?.cover_path) {
       return reply.status(404).send({ error: 'No cover' });
@@ -120,7 +134,7 @@ export default async function coverRoutes(fastify) {
     return serveCover(req, reply, rows[0].cover_path);
   });
 
-  fastify.get('/api/cover/:filename', async (req, reply) => {
+  fastify.get('/api/cover/:filename', { config: PUBLIC_COVER_RATE_LIMIT }, async (req, reply) => {
     const raw = String(req.params.filename || '').split('?')[0];
     if (!raw || raw === '.' || raw === '..' || raw.includes('/') || raw.includes('\\') || path.basename(raw) !== raw) {
       return reply.status(404).send({ error: 'Not found' });

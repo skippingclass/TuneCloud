@@ -33,19 +33,22 @@ export function FavoritesView({
   const [tab, setTab] = useState('tracks'); // 'tracks' | 'albums' | 'artists'
   const [tracks, setTracks] = useState([]);
   const selection = useTrackSelection(tracks, onAddToPlaylist);
-  const [totalTracks, setTotalTracks] = useState(0);
+  const [summaryTracks, setSummaryTracks] = useState(0);
+  const [filteredTracksTotal, setFilteredTracksTotal] = useState(0);
   const [trackPage, setTrackPage] = useState(1);
   const [trackFilter, setTrackFilter] = useState('');
   const [debouncedTrackQuery, setDebouncedTrackQuery] = useState('');
 
   const [albums, setAlbums] = useState([]);
-  const [totalAlbums, setTotalAlbums] = useState(0);
+  const [summaryAlbums, setSummaryAlbums] = useState(0);
+  const [filteredAlbumsTotal, setFilteredAlbumsTotal] = useState(0);
   const [albumPage, setAlbumPage] = useState(1);
   const [albumFilter, setAlbumFilter] = useState('');
   const [debouncedAlbumQuery, setDebouncedAlbumQuery] = useState('');
 
   const [artists, setArtists] = useState([]);
-  const [totalArtists, setTotalArtists] = useState(0);
+  const [summaryArtists, setSummaryArtists] = useState(0);
+  const [filteredArtistsTotal, setFilteredArtistsTotal] = useState(0);
   const [artistPage, setArtistPage] = useState(1);
   const [artistFilter, setArtistFilter] = useState('');
   const [debouncedArtistQuery, setDebouncedArtistQuery] = useState('');
@@ -115,12 +118,13 @@ export function FavoritesView({
         const list = Array.isArray(res) ? res : (res?.tracks || []);
         const total = typeof res?.total === 'number' ? res.total : (res?.total_tracks ?? list.length);
         setTracks(list);
-        setTotalTracks(total);
+        setFilteredTracksTotal(total);
+        if (!debouncedTrackQuery) setSummaryTracks(total);
       })
       .catch((err) => {
         if (err?.name === 'AbortError' || controller.signal.aborted) return;
         setTracks([]);
-        setTotalTracks(0);
+        setFilteredTracksTotal(0);
       })
       .finally(() => {
         if (reqId === reqIdRef.current && !controller.signal.aborted) {
@@ -157,12 +161,13 @@ export function FavoritesView({
         const list = Array.isArray(res) ? res : (res?.albums || []);
         const total = typeof res?.total === 'number' ? res.total : (res?.total_albums ?? list.length);
         setAlbums(list);
-        setTotalAlbums(total);
+        setFilteredAlbumsTotal(total);
+        if (!debouncedAlbumQuery) setSummaryAlbums(total);
       })
       .catch((err) => {
         if (err?.name === 'AbortError' || controller.signal.aborted) return;
         setAlbums([]);
-        setTotalAlbums(0);
+        setFilteredAlbumsTotal(0);
       })
       .finally(() => {
         if (reqId === reqIdRef.current && !controller.signal.aborted) {
@@ -199,12 +204,13 @@ export function FavoritesView({
         const list = Array.isArray(res) ? res : (res?.artists || []);
         const total = typeof res?.total === 'number' ? res.total : (res?.total_artists ?? list.length);
         setArtists(list);
-        setTotalArtists(total);
+        setFilteredArtistsTotal(total);
+        if (!debouncedArtistQuery) setSummaryArtists(total);
       })
       .catch((err) => {
         if (err?.name === 'AbortError' || controller.signal.aborted) return;
         setArtists([]);
-        setTotalArtists(0);
+        setFilteredArtistsTotal(0);
       })
       .finally(() => {
         if (reqId === reqIdRef.current && !controller.signal.aborted) {
@@ -215,16 +221,19 @@ export function FavoritesView({
     return () => controller.abort();
   }, [tab, artistPage, debouncedArtistQuery, starredArtistIds.size]);
 
-  // Load summary counts for header
+  // Load unfiltered summary counts for header and tab badges
   useEffect(() => {
+    const controller = new AbortController();
     api
-      .favorites({ limit: 1 })
+      .favorites({ limit: 1 }, { signal: controller.signal })
       .then((res) => {
-        if (typeof res?.total_tracks === 'number') setTotalTracks(res.total_tracks);
-        if (typeof res?.total_albums === 'number') setTotalAlbums(res.total_albums);
-        if (typeof res?.total_artists === 'number') setTotalArtists(res.total_artists);
+        if (controller.signal.aborted) return;
+        if (typeof res?.total_tracks === 'number') setSummaryTracks(res.total_tracks);
+        if (typeof res?.total_albums === 'number') setSummaryAlbums(res.total_albums);
+        if (typeof res?.total_artists === 'number') setSummaryArtists(res.total_artists);
       })
       .catch(() => {});
+    return () => controller.abort();
   }, [starredTrackIds.size, starredAlbumIds.size, starredArtistIds.size]);
 
   const fetchAllMatchingFavoriteTracks = async () => {
@@ -282,9 +291,27 @@ export function FavoritesView({
     } catch {}
   };
 
-  const trackTotalPages = Math.ceil(totalTracks / DEFAULT_FAVORITES_PAGE_SIZE) || 1;
-  const albumTotalPages = Math.ceil(totalAlbums / DEFAULT_FAVORITES_PAGE_SIZE) || 1;
-  const artistTotalPages = Math.ceil(totalArtists / DEFAULT_FAVORITES_PAGE_SIZE) || 1;
+  const trackTotalPages = Math.ceil(filteredTracksTotal / DEFAULT_FAVORITES_PAGE_SIZE) || 1;
+  const albumTotalPages = Math.ceil(filteredAlbumsTotal / DEFAULT_FAVORITES_PAGE_SIZE) || 1;
+  const artistTotalPages = Math.ceil(filteredArtistsTotal / DEFAULT_FAVORITES_PAGE_SIZE) || 1;
+
+  useEffect(() => {
+    if (!loading && tab === 'tracks' && trackPage > trackTotalPages) {
+      setTrackPage(trackTotalPages);
+    }
+  }, [loading, tab, trackPage, trackTotalPages]);
+
+  useEffect(() => {
+    if (!loading && tab === 'albums' && albumPage > albumTotalPages) {
+      setAlbumPage(albumTotalPages);
+    }
+  }, [loading, tab, albumPage, albumTotalPages]);
+
+  useEffect(() => {
+    if (!loading && tab === 'artists' && artistPage > artistTotalPages) {
+      setArtistPage(artistTotalPages);
+    }
+  }, [loading, tab, artistPage, artistTotalPages]);
 
   return (
     <div className="space-y-6 sm:space-y-8 animate-fade-in">
@@ -299,12 +326,12 @@ export function FavoritesView({
               My Favorites
             </h1>
             <p className="text-xs text-surface-400 mt-1">
-              {totalTracks} liked tracks · {totalAlbums} liked albums · {totalArtists} liked artists
+              {summaryTracks} liked tracks · {summaryAlbums} liked albums · {summaryArtists} liked artists
             </p>
           </div>
         </div>
 
-        {tab === 'tracks' && totalTracks > 0 && (
+        {tab === 'tracks' && summaryTracks > 0 && (
           <div className="flex items-center gap-2.5">
             <button
               onClick={handlePlayAll}
@@ -342,7 +369,7 @@ export function FavoritesView({
             }`}
           >
             <Music2 className="w-3.5 h-3.5" />
-            <span>Liked Tracks ({totalTracks})</span>
+            <span>Liked Tracks ({summaryTracks})</span>
           </button>
 
           <button
@@ -354,7 +381,7 @@ export function FavoritesView({
             }`}
           >
             <Disc className="w-3.5 h-3.5" />
-            <span>Liked Albums ({totalAlbums})</span>
+            <span>Liked Albums ({summaryAlbums})</span>
           </button>
 
           <button
@@ -366,7 +393,7 @@ export function FavoritesView({
             }`}
           >
             <Users className="w-3.5 h-3.5" />
-            <span>Liked Artists ({totalArtists})</span>
+            <span>Liked Artists ({summaryArtists})</span>
           </button>
         </div>
 
@@ -444,7 +471,10 @@ export function FavoritesView({
                       key={track.id}
                       track={track}
                       index={(trackPage - 1) * DEFAULT_FAVORITES_PAGE_SIZE + idx}
-                      onPlay={(t) => playTrack(t, tracks)}
+                      onPlay={(t) => {
+                        const playable = tracks.filter((tr) => tr.available !== false);
+                        playTrack(t, playable.length > 0 ? playable : [t]);
+                      }}
                       isPlaying={currentTrack?.id === track.id}
                       user={user}
                       onEditTags={onEditTags}
@@ -462,7 +492,7 @@ export function FavoritesView({
               <div className="flex items-center justify-between px-2 py-3 text-xs text-surface-400">
                 <span>
                   Showing {(trackPage - 1) * DEFAULT_FAVORITES_PAGE_SIZE + 1}–
-                  {Math.min(trackPage * DEFAULT_FAVORITES_PAGE_SIZE, totalTracks)} of {totalTracks}
+                  {Math.min(trackPage * DEFAULT_FAVORITES_PAGE_SIZE, filteredTracksTotal)} of {filteredTracksTotal}
                 </span>
                 <div className="flex items-center gap-2">
                   <button
@@ -521,7 +551,7 @@ export function FavoritesView({
               <div className="flex items-center justify-between px-2 py-3 text-xs text-surface-400">
                 <span>
                   Showing {(albumPage - 1) * DEFAULT_FAVORITES_PAGE_SIZE + 1}–
-                  {Math.min(albumPage * DEFAULT_FAVORITES_PAGE_SIZE, totalAlbums)} of {totalAlbums}
+                  {Math.min(albumPage * DEFAULT_FAVORITES_PAGE_SIZE, filteredAlbumsTotal)} of {filteredAlbumsTotal}
                 </span>
                 <div className="flex items-center gap-2">
                   <button
@@ -577,7 +607,7 @@ export function FavoritesView({
             <div className="flex items-center justify-between px-2 py-3 text-xs text-surface-400">
               <span>
                 Showing {(artistPage - 1) * DEFAULT_FAVORITES_PAGE_SIZE + 1}–
-                {Math.min(artistPage * DEFAULT_FAVORITES_PAGE_SIZE, totalArtists)} of {totalArtists}
+                {Math.min(artistPage * DEFAULT_FAVORITES_PAGE_SIZE, filteredArtistsTotal)} of {filteredArtistsTotal}
               </span>
               <div className="flex items-center gap-2">
                 <button

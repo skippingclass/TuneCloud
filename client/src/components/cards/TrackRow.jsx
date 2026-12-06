@@ -51,10 +51,11 @@ export function TrackRow({
 
   const { isTrackStarred, toggleFavoriteTrack } = useFavorites();
   const { addToQueue, playNext, togglePlay, currentTrack, isPlaying: actuallyPlaying } = usePlayer();
-  const isCurrent = isCurrentTrack ?? (currentTrack?.id === track.id);
-  const starred = isTrackStarred(track.id);
+  const isCurrent = isCurrentTrack ?? (track.id != null && currentTrack?.id === track.id);
+  const hasTrackId = track.id != null;
+  const starred = hasTrackId ? isTrackStarred(track.id) : false;
   const isAvailable = track.available !== false;
-  const canPlay = track.id != null && isAvailable;
+  const canPlay = hasTrackId && isAvailable;
   const isAdmin = user?.is_admin;
   const canEditTags = ['mp3', 'flac', 'ogg', 'opus', 'm4a', 'wav', 'wma', 'aac'].includes(track.format?.toLowerCase());
 
@@ -200,19 +201,21 @@ export function TrackRow({
 
       {/* Favorite Heart */}
       <td className="w-8 px-1 py-2 text-center">
-        <button
-          onClick={handleFavorite}
-          className={`track-favorite p-2 rounded transition-colors ${
-            starred
-              ? 'text-accent opacity-100'
-              : 'text-surface-500 opacity-0 group-hover:opacity-100 hover:text-accent'
-          }`}
-          title={starred ? 'Unlike' : 'Like'}
-          aria-label={`${starred ? 'Unlike' : 'Like'} ${track.title || track.file_name}`}
-          aria-pressed={starred}
-        >
-          <Heart className={`w-3.5 h-3.5 ${starred ? 'fill-accent' : ''}`} />
-        </button>
+        {hasTrackId && (
+          <button
+            onClick={handleFavorite}
+            className={`track-favorite p-2 rounded transition-colors ${
+              starred
+                ? 'text-accent opacity-100'
+                : 'text-surface-500 opacity-0 group-hover:opacity-100 hover:text-accent'
+            }`}
+            title={starred ? 'Unlike' : 'Like'}
+            aria-label={`${starred ? 'Unlike' : 'Like'} ${track.title || track.file_name}`}
+            aria-pressed={starred}
+          >
+            <Heart className={`w-3.5 h-3.5 ${starred ? 'fill-accent' : ''}`} />
+          </button>
+        )}
       </td>
 
       {/* Title */}
@@ -258,21 +261,25 @@ export function TrackRow({
       {showAlbum && (
         <td className="px-3 sm:px-4 py-2.5 text-xs sm:text-sm text-surface-400 truncate hidden md:table-cell">
           {track.album ? (
-            <span
-              onClick={(e) => {
-                e.stopPropagation();
-                onGoToAlbum?.({
-                  id: track.album_id,
-                  title: track.album,
-                  artist: track.artist,
-                  cover_path: track.cover_path,
-                });
-              }}
-              className="hover:underline hover:text-white cursor-pointer transition-colors"
-              title={`Go to album: ${track.album}`}
-            >
-              {track.album}
-            </span>
+            track.album_id != null && onGoToAlbum ? (
+              <span
+                onClick={(e) => {
+                  e.stopPropagation();
+                  onGoToAlbum({
+                    id: track.album_id,
+                    title: track.album,
+                    artist: track.artist,
+                    cover_path: track.cover_path,
+                  });
+                }}
+                className="hover:underline hover:text-white cursor-pointer transition-colors"
+                title={`Go to album: ${track.album}`}
+              >
+                {track.album}
+              </span>
+            ) : (
+              <span>{track.album}</span>
+            )
           ) : (
             '—'
           )}
@@ -347,7 +354,7 @@ export function TrackRow({
               </button>
             )}
 
-            {onAddToPlaylist && (
+            {hasTrackId && onAddToPlaylist && (
               <button
                 onClick={(e) => {
                   e.stopPropagation();
@@ -398,7 +405,7 @@ export function TrackRow({
                 onClick={(e) => {
                   e.stopPropagation();
                   setMenuOpen(false);
-                  onGoToArtist?.({ id: track.artist_id, name: track.artist });
+                  onGoToArtist?.({ id: track.artist_id, name: track.primary_artist || track.artist });
                 }}
                 className="w-full flex items-center gap-2.5 px-3.5 py-2 text-xs font-medium text-surface-200 hover:bg-white/[0.08] hover:text-white transition-colors"
               >
@@ -407,20 +414,24 @@ export function TrackRow({
               </button>
             )}
 
-            <div className="h-px bg-white/[0.06] my-1" />
-            <button className="track-context-action" onClick={() => { setMenuOpen(false); setLastfmOpen(true); }}><Edit3 size={15} />Correct for Last.fm</button>
-            <button className="track-context-action" onClick={async () => {
-              setMenuOpen(false);
-              try { const rule = await api.lastfmTrack(track.id); await api.lastfmSaveTrack(track.id, { overrides: rule.overrides, blocked: true }); lastfmChanged(); toast('Track excluded from Last.fm', 'success'); }
-              catch (e) { toast(e.message, 'error'); }
-            }}><Trash2 size={15} />Do not scrobble this track</button>
-            {track.artist_id && <button className="track-context-action" onClick={async () => {
-              setMenuOpen(false);
-              try { await api.lastfmBlockArtist(track.artist_id, true); lastfmChanged(); toast('Artist excluded from Last.fm', 'success'); }
-              catch (e) { toast(e.message, 'error'); }
-            }}><User size={15} />Do not scrobble this artist</button>}
+            {hasTrackId && (
+              <>
+                <div className="h-px bg-white/[0.06] my-1" />
+                <button className="track-context-action" onClick={() => { setMenuOpen(false); setLastfmOpen(true); }}><Edit3 size={15} />Correct for Last.fm</button>
+                <button className="track-context-action" onClick={async () => {
+                  setMenuOpen(false);
+                  try { const rule = await api.lastfmTrack(track.id); await api.lastfmSaveTrack(track.id, { overrides: rule.overrides, blocked: true }); lastfmChanged(); toast('Track excluded from Last.fm', 'success'); }
+                  catch (e) { toast(e.message, 'error'); }
+                }}><Trash2 size={15} />Do not scrobble this track</button>
+                {track.artist_id && <button className="track-context-action" onClick={async () => {
+                  setMenuOpen(false);
+                  try { await api.lastfmBlockArtist(track.artist_id, true); lastfmChanged(); toast('Artist excluded from Last.fm', 'success'); }
+                  catch (e) { toast(e.message, 'error'); }
+                }}><User size={15} />Do not scrobble this artist</button>}
+              </>
+            )}
 
-            {isAdmin && canEditTags && (
+            {hasTrackId && isAdmin && canEditTags && (
               <>
                 <div className="h-px bg-white/[0.06] my-1" />
                 <button

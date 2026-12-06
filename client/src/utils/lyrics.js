@@ -160,9 +160,7 @@ function buildSyllableTokens(syllables) {
 
 export function parseRichLines(richLines, duration = 0) {
   if (!Array.isArray(richLines) || richLines.length === 0) return null;
-  const lines = [];
-  const wordLines = new Map();
-  let hasWords = false;
+  const preliminary = [];
 
   for (let i = 0; i < richLines.length; i++) {
     const raw = richLines[i];
@@ -191,12 +189,24 @@ export function parseRichLines(richLines, duration = 0) {
     }
 
     const startMs = Math.max(0, Math.min(Math.round(raw.startMs), Number.isFinite(bgMinStart) ? bgMinStart : Infinity));
-    const nextStartMs = Number.isFinite(richLines[i + 1]?.startMs) ? Math.round(richLines[i + 1].startMs) : null;
     const candidateEnd = Math.max(
       Number.isFinite(raw.endMs) ? Math.round(raw.endMs) : 0,
       bgMaxEnd
     );
     const rawEndMs = candidateEnd > startMs ? candidateEnd : null;
+    preliminary.push({ raw, startMs, rawEndMs, background, order: i });
+  }
+
+  if (preliminary.length === 0) return null;
+  preliminary.sort((a, b) => (a.startMs - b.startMs) || (a.order - b.order));
+
+  const lines = [];
+  const wordLines = new Map();
+  let hasWords = false;
+
+  for (let i = 0; i < preliminary.length; i++) {
+    const { raw, startMs, rawEndMs, background } = preliminary[i];
+    const nextStartMs = preliminary[i + 1] ? preliminary[i + 1].startMs : null;
 
     let endMs;
     if (nextStartMs !== null) {
@@ -224,7 +234,6 @@ export function parseRichLines(richLines, duration = 0) {
     lines.push(line);
   }
 
-  if (lines.length === 0) return null;
   return { lines, wordLines: hasWords ? wordLines : null };
 }
 
@@ -250,21 +259,29 @@ export function insertInterludes(lines, thresholdMs = INTERLUDE_THRESHOLD_MS) {
     if (!hasText) {
       const gapDur = Number.isFinite(line.endMs) ? line.endMs - line.startMs : 0;
       if (gapDur >= thresholdMs) {
-        timeline.push({ startMs: line.startMs, endMs: line.endMs, text: '', isInterlude: true });
+        const last = timeline[timeline.length - 1];
+        if (!last?.isInterlude || line.startMs >= last.endMs) {
+          timeline.push({ startMs: line.startMs, endMs: line.endMs, text: '', isInterlude: true });
+        }
       }
       continue;
     }
 
     if (prevVocal === null) {
       if (line.startMs >= thresholdMs) {
-        timeline.push({ startMs: 0, endMs: line.startMs, text: '', isInterlude: true });
+        const last = timeline[timeline.length - 1];
+        if (!last?.isInterlude) {
+          timeline.push({ startMs: 0, endMs: line.startMs, text: '', isInterlude: true });
+        }
       }
     } else if (Number.isFinite(prevVocal.vocalEndMs) && line.startMs - prevVocal.vocalEndMs >= thresholdMs) {
       const last = timeline[timeline.length - 1];
-      if (last === prevVocal) {
-        timeline[timeline.length - 1] = { ...prevVocal, endMs: prevVocal.vocalEndMs };
+      if (!last?.isInterlude) {
+        if (last === prevVocal) {
+          timeline[timeline.length - 1] = { ...prevVocal, endMs: prevVocal.vocalEndMs };
+        }
+        timeline.push({ startMs: prevVocal.vocalEndMs, endMs: line.startMs, text: '', isInterlude: true });
       }
-      timeline.push({ startMs: prevVocal.vocalEndMs, endMs: line.startMs, text: '', isInterlude: true });
     }
 
     timeline.push(line);

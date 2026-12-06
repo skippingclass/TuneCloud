@@ -14,10 +14,12 @@ import {
 } from 'lucide-react';
 import { api } from '../api.js';
 import { toast } from '../components/layout/Toast.jsx';
+import { useDialog } from '../hooks/useDialog.js';
 
 export function AdminView({ user: currentUser }) {
+  const isAdmin = Boolean(currentUser?.is_admin);
   const [users, setUsers] = useState([]);
-  const [loading, setLoading] = useState(true);
+  const [loading, setLoading] = useState(isAdmin);
 
   // Create user form state
   const [newUsername, setNewUsername] = useState('');
@@ -39,12 +41,37 @@ export function AdminView({ user: currentUser }) {
   const mountedRef = useRef(true);
   const loadAbortRef = useRef(null);
 
-  useEffect(() => () => {
-    mountedRef.current = false;
-    loadAbortRef.current?.abort();
+  const closeCreateModal = useCallback(() => {
+    setShowCreateModal(false);
+    setNewUsername('');
+    setNewPassword('');
+    setNewIsAdmin(false);
+  }, []);
+
+  const closePasswordModal = useCallback(() => {
+    setPasswordModalUser(null);
+    setChangedPassword('');
+    setShowChangedPassword(false);
+  }, []);
+
+  const closeDeleteModal = useCallback(() => {
+    setDeleteModalUser(null);
+  }, []);
+
+  const createDialogRef = useDialog(showCreateModal, closeCreateModal);
+  const passwordDialogRef = useDialog(Boolean(passwordModalUser), closePasswordModal);
+  const deleteDialogRef = useDialog(Boolean(deleteModalUser), closeDeleteModal);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      loadAbortRef.current?.abort();
+    };
   }, []);
 
   const loadUsers = useCallback(async () => {
+    if (!isAdmin) return;
     loadAbortRef.current?.abort();
     const controller = new AbortController();
     loadAbortRef.current = controller;
@@ -60,12 +87,25 @@ export function AdminView({ user: currentUser }) {
         setLoading(false);
       }
     }
-  }, []);
+  }, [isAdmin]);
 
   useEffect(() => {
+    if (!isAdmin) {
+      setLoading(false);
+      return undefined;
+    }
     loadUsers();
     return () => loadAbortRef.current?.abort();
-  }, [loadUsers]);
+  }, [isAdmin, loadUsers]);
+
+  if (!isAdmin) {
+    return (
+      <div className="max-w-md mx-auto mt-16 glass-panel rounded-2xl p-6 text-center space-y-2 border border-white/[0.08]">
+        <h2 className="text-base font-semibold text-white">Access denied</h2>
+        <p className="text-xs text-surface-400">Administrator privileges are required to view this page.</p>
+      </div>
+    );
+  }
 
   const handleCreateUser = async (e) => {
     e.preventDefault();
@@ -76,24 +116,34 @@ export function AdminView({ user: currentUser }) {
     }
 
     setCreateLoading(true);
+    let userCreated = false;
     try {
-      await api.register(newUsername, newPassword);
+      const created = await api.register(newUsername, newPassword);
+      userCreated = true;
       if (newIsAdmin) {
-        // Find new user id to promote
-        const updated = await api.adminUsers();
-        const createdUser = updated.find((u) => u.username === newUsername.trim());
-        if (createdUser) {
-          await api.adminToggleAdmin(createdUser.id, true);
+        let targetId = created?.id;
+        if (targetId == null) {
+          const updated = await api.adminUsers();
+          const found = Array.isArray(updated)
+            ? updated.find((u) => u.username === newUsername.trim())
+            : null;
+          targetId = found?.id;
+        }
+        if (targetId != null) {
+          await api.adminToggleAdmin(targetId, true);
         }
       }
       toast(`User "${newUsername}" created successfully`, 'success');
-      setNewUsername('');
-      setNewPassword('');
-      setNewIsAdmin(false);
-      setShowCreateModal(false);
+      closeCreateModal();
       loadUsers();
     } catch (err) {
-      toast(err.message || 'Failed to create user', 'error');
+      if (userCreated) {
+        toast(`User "${newUsername}" was created, but granting admin failed: ${err.message}`, 'error');
+        closeCreateModal();
+        loadUsers();
+      } else {
+        toast(err.message || 'Failed to create user', 'error');
+      }
     } finally {
       setCreateLoading(false);
     }
@@ -107,13 +157,18 @@ export function AdminView({ user: currentUser }) {
       return;
     }
 
+    const isSelf = passwordModalUser.id === currentUser?.id;
+    const targetUsername = passwordModalUser.username;
     setChangePasswordLoading(true);
     try {
       await api.adminChangePassword(passwordModalUser.id, changedPassword);
-      toast(`Password updated for "${passwordModalUser.username}"`, 'success');
-      setPasswordModalUser(null);
-      setChangedPassword('');
-      loadUsers();
+      closePasswordModal();
+      if (isSelf) {
+        toast('Your password was updated. Please sign in again.', 'info');
+      } else {
+        toast(`Password updated for "${targetUsername}"`, 'success');
+        loadUsers();
+      }
     } catch (err) {
       toast(err.message || 'Failed to update password', 'error');
     } finally {
@@ -339,15 +394,28 @@ export function AdminView({ user: currentUser }) {
 
       {/* MODAL: Create New User */}
       {showCreateModal && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/60 backdrop-blur-md animate-fade-in">
-          <div className="glass-panel max-w-md w-full p-6 sm:p-7 rounded-3xl border border-white/[0.12] shadow-2xl space-y-5 animate-scale-in">
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/60 backdrop-blur-md animate-fade-in"
+          onClick={closeCreateModal}
+        >
+          <div
+            ref={createDialogRef}
+            role="dialog"
+            aria-modal="true"
+            aria-label="Create New User"
+            tabIndex={-1}
+            onClick={(e) => e.stopPropagation()}
+            className="glass-panel max-w-md w-full p-6 sm:p-7 rounded-3xl border border-white/[0.12] shadow-2xl space-y-5 animate-scale-in"
+          >
             <div className="flex items-center justify-between">
               <h3 className="text-base font-bold text-white flex items-center gap-2">
                 <UserPlus className="w-5 h-5 text-accent" />
                 <span>Create New User</span>
               </h3>
               <button
-                onClick={() => setShowCreateModal(false)}
+                type="button"
+                onClick={closeCreateModal}
+                aria-label="Close dialog"
                 className="p-1.5 rounded-full text-surface-400 hover:text-white hover:bg-white/[0.08] transition-colors"
               >
                 <X className="w-4 h-4" />
@@ -405,7 +473,7 @@ export function AdminView({ user: currentUser }) {
               <div className="flex items-center gap-2.5 pt-3">
                 <button
                   type="button"
-                  onClick={() => setShowCreateModal(false)}
+                  onClick={closeCreateModal}
                   className="flex-1 py-2.5 rounded-xl border border-white/[0.08] text-xs font-medium text-surface-300 hover:text-white hover:bg-white/[0.05] transition-colors"
                 >
                   Cancel
@@ -432,15 +500,28 @@ export function AdminView({ user: currentUser }) {
 
       {/* MODAL: Change User Password */}
       {passwordModalUser && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/60 backdrop-blur-md animate-fade-in">
-          <div className="glass-panel max-w-md w-full p-6 sm:p-7 rounded-3xl border border-white/[0.12] shadow-2xl space-y-5 animate-scale-in">
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/60 backdrop-blur-md animate-fade-in"
+          onClick={closePasswordModal}
+        >
+          <div
+            ref={passwordDialogRef}
+            role="dialog"
+            aria-modal="true"
+            aria-label="Change Password"
+            tabIndex={-1}
+            onClick={(e) => e.stopPropagation()}
+            className="glass-panel max-w-md w-full p-6 sm:p-7 rounded-3xl border border-white/[0.12] shadow-2xl space-y-5 animate-scale-in"
+          >
             <div className="flex items-center justify-between">
               <h3 className="text-base font-bold text-white flex items-center gap-2">
                 <KeyRound className="w-5 h-5 text-accent" />
                 <span>Change Password</span>
               </h3>
               <button
-                onClick={() => setPasswordModalUser(null)}
+                type="button"
+                onClick={closePasswordModal}
+                aria-label="Close dialog"
                 className="p-1.5 rounded-full text-surface-400 hover:text-white hover:bg-white/[0.08] transition-colors"
               >
                 <X className="w-4 h-4" />
@@ -449,6 +530,7 @@ export function AdminView({ user: currentUser }) {
 
             <p className="text-xs text-surface-400">
               Enter a new password for account <span className="font-semibold text-white">"{passwordModalUser.username}"</span>. This will update both web login and Subsonic token authentication.
+              {passwordModalUser.id === currentUser?.id && ' Changing your own password will sign you out of active sessions.'}
             </p>
 
             <form onSubmit={handleChangePassword} className="space-y-4">
@@ -480,7 +562,7 @@ export function AdminView({ user: currentUser }) {
               <div className="flex items-center gap-2.5 pt-2">
                 <button
                   type="button"
-                  onClick={() => setPasswordModalUser(null)}
+                  onClick={closePasswordModal}
                   className="flex-1 py-2.5 rounded-xl border border-white/[0.08] text-xs font-medium text-surface-300 hover:text-white hover:bg-white/[0.05] transition-colors"
                 >
                   Cancel
@@ -507,8 +589,19 @@ export function AdminView({ user: currentUser }) {
 
       {/* MODAL: Delete User Confirmation */}
       {deleteModalUser && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/60 backdrop-blur-md animate-fade-in">
-          <div className="glass-panel max-w-md w-full p-6 sm:p-7 rounded-3xl border border-rose-500/30 shadow-2xl space-y-5 animate-scale-in">
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/60 backdrop-blur-md animate-fade-in"
+          onClick={closeDeleteModal}
+        >
+          <div
+            ref={deleteDialogRef}
+            role="alertdialog"
+            aria-modal="true"
+            aria-label="Delete User Account"
+            tabIndex={-1}
+            onClick={(e) => e.stopPropagation()}
+            className="glass-panel max-w-md w-full p-6 sm:p-7 rounded-3xl border border-rose-500/30 shadow-2xl space-y-5 animate-scale-in"
+          >
             <div className="flex items-center gap-3 text-rose-400">
               <div className="w-10 h-10 rounded-xl bg-rose-500/15 border border-rose-500/30 flex items-center justify-center shrink-0">
                 <AlertTriangle className="w-5 h-5 text-rose-400" />
@@ -526,7 +619,7 @@ export function AdminView({ user: currentUser }) {
             <div className="flex items-center gap-2.5 pt-2">
               <button
                 type="button"
-                onClick={() => setDeleteModalUser(null)}
+                onClick={closeDeleteModal}
                 className="flex-1 py-2.5 rounded-xl border border-white/[0.08] text-xs font-medium text-surface-300 hover:text-white hover:bg-white/[0.05] transition-colors"
               >
                 Cancel

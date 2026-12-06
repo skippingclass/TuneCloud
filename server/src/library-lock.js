@@ -41,10 +41,15 @@ export async function withLibraryAdvisoryLock(fn) {
     }
     return await fn();
   } finally {
+    let unlockErr = null;
     if (locked) {
-      await client.query('SELECT pg_advisory_unlock($1)', [SCAN_ADVISORY_LOCK_ID]).catch(() => {});
+      try {
+        await client.query('SELECT pg_advisory_unlock($1)', [SCAN_ADVISORY_LOCK_ID]);
+      } catch (err) {
+        unlockErr = err;
+      }
     }
-    client.release();
+    client.release(unlockErr || undefined);
   }
 }
 

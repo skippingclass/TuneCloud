@@ -2,7 +2,7 @@
 import { isCreditOrNotice } from './filter.js';
 import { inflateSafe, MAX_DECODED_BYTES, MAX_LINE_LENGTH, MAX_LINES, MAX_RESPONSE_BYTES } from './limits.js';
 import { applyTokenSpacing } from './punctuation.js';
-import { escapeXml, formatSeconds, parseTtml } from './ttml.js';
+import { decodeXmlEntities, escapeXml, formatSeconds, parseTtml } from './ttml.js';
 
 const QRC_KEY = Buffer.from('!@#)(*$%123ZXC!@!@#)(NHL', 'ascii');
 const SHIFTS = [1, 1, 2, 2, 2, 2, 2, 2, 1, 2, 2, 2, 2, 2, 2, 1];
@@ -191,12 +191,7 @@ export function qrcToTtml(qrcText) {
 
   const xmlMatch = content.match(XML_CONTENT_RE);
   if (xmlMatch) {
-    content = xmlMatch[1]
-      .replace(/&quot;/g, '"')
-      .replace(/&#39;|&apos;/g, '\'')
-      .replace(/&lt;/g, '<')
-      .replace(/&gt;/g, '>')
-      .replace(/&amp;/g, '&');
+    content = decodeXmlEntities(xmlMatch[1]);
   }
 
   const lines = content.split(/\r?\n/);

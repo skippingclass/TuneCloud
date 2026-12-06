@@ -41,10 +41,10 @@ export async function extractPalette(imageUrl) {
           const s = max === 0 ? 0 : d / max;
           if (s < 0.15) continue; // skip gray
 
-          // Quantize
-          const qr = Math.round(r / 24) * 24;
-          const qg = Math.round(g / 24) * 24;
-          const qb = Math.round(b / 24) * 24;
+          // Quantize (clamped to valid 0..255 RGB range)
+          const qr = Math.min(255, Math.round(r / 24) * 24);
+          const qg = Math.min(255, Math.round(g / 24) * 24);
+          const qb = Math.min(255, Math.round(b / 24) * 24);
           const key = `${qr},${qg},${qb}`;
 
           const score = (colorMap.get(key)?.score || 0) + (s * 2 + (l > 40 && l < 200 ? 1 : 0.5));

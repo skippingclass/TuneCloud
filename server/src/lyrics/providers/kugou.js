@@ -98,7 +98,6 @@ export async function fetchKugouLyrics(meta, opts = {}) {
         const res = await downloadKugouLyric(idStr, accesskey, target.durationMs, opts);
         if (res) return res;
       }
-      break;
     }
   }
   return null;
@@ -119,8 +118,8 @@ export async function searchKugouCandidates(meta, opts = {}) {
       id: `${idStr}:${accesskey}`,
       providerId: 'kugou',
       sourceName: 'KuGou',
-      title: String(cand?.song || target.title).trim(),
-      artist: String(cand?.singer || target.artist).trim(),
+      title: String(cand?.song || '').trim(),
+      artist: String(cand?.singer || '').trim(),
       durationSec: durMs > 0 ? Math.round(durMs / 1000) : 0,
       syncType: 'word',
     });

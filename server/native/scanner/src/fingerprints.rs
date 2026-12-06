@@ -216,8 +216,16 @@ impl DigestState {
                 self.audio = Some(self.content.clone());
                 self.content.update(&chunk[split..]);
             } else {
+                if self.offset == self.tail_start
+                    && self.audio.is_none()
+                    && self.bounds.check_id3v1
+                {
+                    self.audio = Some(self.content.clone());
+                }
                 self.content.update(chunk);
-                if self.offset == self.tail_start && self.audio.is_none() && self.bounds.check_id3v1
+                if chunk_end == self.tail_start
+                    && self.audio.is_none()
+                    && self.bounds.check_id3v1
                 {
                     self.audio = Some(self.content.clone());
                 }
@@ -690,5 +698,28 @@ mod tests {
         )
         .unwrap();
         assert_eq!(compute_file_hashes(&path), FileHashes::default());
+    }
+
+    #[test]
+    fn id3v1_at_exact_buffer_boundary_excludes_tail_from_audio_hash() {
+        let mut payload = vec![0x55_u8; BUFFER_SIZE];
+        // Valid MPEG1 Layer III frame sync at offset 0 (no ID3v2 header, so bounds.start == 0).
+        payload[0] = 0xFF;
+        payload[1] = 0xFB;
+        payload[2] = 0x90;
+        payload[3] = 0x00;
+
+        let mut id3v1 = vec![0_u8; 128];
+        id3v1[0..3].copy_from_slice(b"TAG");
+        id3v1[3..8].copy_from_slice(b"Title");
+
+        let mut full = Vec::with_capacity(BUFFER_SIZE + 128);
+        full.extend_from_slice(&payload);
+        full.extend_from_slice(&id3v1);
+
+        let result = hashes(&full);
+        assert_eq!(result.content_hash.as_deref(), Some(digest(&full).as_str()));
+        assert_eq!(result.audio_hash.as_deref(), Some(digest(&payload).as_str()));
+        assert_eq!(result.audio_payload_size, BUFFER_SIZE as u64);
     }
 }

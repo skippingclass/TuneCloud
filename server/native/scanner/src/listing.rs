@@ -181,7 +181,6 @@ fn regular_audio_file_statx(
             let nlink = raw.st_nlink as u64;
             let mtime_ms = node_date_millis(raw.st_mtime as i64, raw.st_mtime_nsec as i64);
             validate_file_fields(size, nlink, mtime_ms)?;
-            let ctime_btime = Some(raw.st_ctime as f64 * 1000.0 + raw.st_ctime_nsec as f64 / 1e6);
             Ok(Some(AudioFile {
                 path: path_str,
                 size,
@@ -189,7 +188,7 @@ fn regular_audio_file_statx(
                 dev: Some((raw.st_dev as u64).to_string()),
                 ino: Some((raw.st_ino as u64).to_string()),
                 nlink,
-                birthtime_ms: format_birthtime(ctime_btime),
+                birthtime_ms: None,
             }))
         }
         Err(error) => Err(error.into()),
@@ -221,9 +220,7 @@ fn birthtime_millis(path: &Path, metadata: &Metadata) -> io::Result<Option<f64>>
         StatxFlags::BASIC_STATS | StatxFlags::BTIME,
     ) {
         Ok(raw) => birthtime_from_statx(&raw, metadata),
-        Err(Errno::NOSYS | Errno::INVAL | Errno::PERM | Errno::OPNOTSUPP) => Ok(Some(
-            metadata.ctime() as f64 * 1000.0 + metadata.ctime_nsec() as f64 / 1e6,
-        )),
+        Err(Errno::NOSYS | Errno::INVAL | Errno::PERM | Errno::OPNOTSUPP) => Ok(None),
         Err(error) => Err(error.into()),
     }
 }

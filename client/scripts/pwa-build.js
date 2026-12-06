@@ -12,7 +12,7 @@ export function pwaBuild() {
     async closeBundle() {
       const template = await readFile(fileURLToPath(new URL('./service-worker.js', import.meta.url)), 'utf8');
       const files = (await readdir(output, { recursive: true })).filter(file =>
-        file !== 'index.html' && file !== 'sw.js' && /\.(?:js|css|html|png|ico|svg|webmanifest|woff2?)$/.test(file)
+        file !== 'index.html' && file !== 'sw.js' && file !== 'site.webmanifest' && /\.(?:js|css|html|png|ico|svg|woff2?)$/.test(file)
       ).sort();
       const hash = createHash('sha256').update(template);
       for (const file of files) hash.update(file).update(await readFile(path.join(output, file)));

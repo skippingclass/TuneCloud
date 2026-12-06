@@ -1,7 +1,7 @@
 import { Home, Search, Library } from 'lucide-react';
 import { useScrollRestoration } from './hooks/useScrollRestoration.js';
 import { HistoryView } from './views/HistoryView.jsx';
-import { useState, useEffect, useCallback, useRef } from 'react';
+import { Component, useState, useEffect, useCallback, useRef } from 'react';
 import { api, setAuthToken, getAuthToken, onAuthExpired } from './api.js';
 import { ThemeProvider } from './context/ThemeContext.jsx';
 import { FavoritesProvider } from './context/FavoritesContext.jsx';
@@ -32,6 +32,66 @@ import { AdminView } from './views/AdminView.jsx';
 import { LoginView } from './views/LoginView.jsx';
 import { AddToPlaylistModal } from './components/modals/AddToPlaylistModal.jsx';
 
+function safeDecodeURIComponent(value) {
+  try {
+    return decodeURIComponent(value);
+  } catch {
+    return value;
+  }
+}
+
+class AppErrorBoundary extends Component {
+  constructor(props) {
+    super(props);
+    this.state = { error: null };
+  }
+
+  static getDerivedStateFromError(error) {
+    return { error: error || new Error('Unexpected application error') };
+  }
+
+  handleRecover = () => {
+    this.setState({ error: null });
+    if (typeof window !== 'undefined' && window.history?.replaceState) {
+      try {
+        window.history.replaceState({ idx: 0 }, '', '/');
+      } catch {}
+    }
+  };
+
+  render() {
+    if (this.state.error) {
+      return (
+        <div className="min-h-screen flex items-center justify-center p-4 bg-surface-950 text-surface-100">
+          <div className="glass-panel max-w-md w-full p-6 sm:p-7 rounded-3xl border border-white/[0.08] text-center space-y-4">
+            <p className="text-base font-semibold text-white">Something went wrong</p>
+            <p className="text-xs text-surface-400 break-words">
+              {this.state.error?.message || 'An unexpected error occurred while rendering TuneCloud.'}
+            </p>
+            <div className="flex items-center justify-center gap-3 pt-1">
+              <button
+                type="button"
+                onClick={this.handleRecover}
+                className="btn-glass px-4 py-2 text-xs"
+              >
+                Try Again
+              </button>
+              <button
+                type="button"
+                onClick={() => typeof window !== 'undefined' && window.location?.reload?.()}
+                className="btn-primary px-5 py-2 text-xs"
+              >
+                <span>Reload</span>
+              </button>
+            </div>
+          </div>
+        </div>
+      );
+    }
+    return this.props.children;
+  }
+}
+
 export function buildUrl(view, param = null) {
   switch (view) {
     case 'home':
@@ -39,14 +99,14 @@ export function buildUrl(view, param = null) {
     case 'albums':
       return '/albums';
     case 'album': {
-      const idOrTitle = param?.id != null ? param.id : (param?.title ? encodeURIComponent(param.title) : '');
-      return idOrTitle ? `/album/${idOrTitle}` : '/albums';
+      const id = param?.id != null ? param.id : '';
+      return id !== '' ? `/album/${id}` : '/albums';
     }
     case 'artists':
       return '/artists';
     case 'artist': {
       const idOrName = param?.id != null ? param.id : (param?.name ? encodeURIComponent(param.name) : '');
-      return idOrName ? `/artist/${idOrName}` : '/artists';
+      return idOrName !== '' ? `/artist/${idOrName}` : '/artists';
     }
     case 'tracks':
       return '/tracks';
@@ -54,7 +114,7 @@ export function buildUrl(view, param = null) {
       return '/playlists';
     case 'playlist': {
       const plId = param?.id != null ? param.id : '';
-      return plId ? `/playlist/${plId}` : '/playlists';
+      return plId !== '' ? `/playlist/${plId}` : '/playlists';
     }
     case 'history':
       return '/history';
@@ -95,9 +155,11 @@ export function parseLocation(pathname, search) {
   }
   const albumMatch = cleanPath.match(/^\/(?:album|albums)\/([^/]+)$/);
   if (albumMatch) {
-    const raw = decodeURIComponent(albumMatch[1]);
-    const num = parseInt(raw, 10);
-    return { view: 'album', param: !isNaN(num) && String(num) === raw ? { id: num } : { title: raw } };
+    const raw = safeDecodeURIComponent(albumMatch[1]);
+    if (/^[1-9]\d*$/.test(raw)) {
+      return { view: 'album', param: { id: Number(raw) } };
+    }
+    return { view: 'albums', param: null };
   }
 
   if (cleanPath === '/artists') {
@@ -105,9 +167,11 @@ export function parseLocation(pathname, search) {
   }
   const artistMatch = cleanPath.match(/^\/(?:artist|artists)\/([^/]+)$/);
   if (artistMatch) {
-    const raw = decodeURIComponent(artistMatch[1]);
-    const num = parseInt(raw, 10);
-    return { view: 'artist', param: !isNaN(num) && String(num) === raw ? { id: num, name: raw } : { name: raw } };
+    const raw = safeDecodeURIComponent(artistMatch[1]);
+    if (/^[1-9]\d*$/.test(raw)) {
+      return { view: 'artist', param: { id: Number(raw) } };
+    }
+    return { view: 'artist', param: { name: raw } };
   }
 
   if (cleanPath === '/tracks') {
@@ -119,9 +183,11 @@ export function parseLocation(pathname, search) {
   }
   const playlistMatch = cleanPath.match(/^\/(?:playlist|playlists)\/([^/]+)$/);
   if (playlistMatch) {
-    const raw = decodeURIComponent(playlistMatch[1]);
-    const num = parseInt(raw, 10);
-    return { view: 'playlist', param: !isNaN(num) ? { id: num } : null };
+    const raw = safeDecodeURIComponent(playlistMatch[1]);
+    if (/^[1-9]\d*$/.test(raw)) {
+      return { view: 'playlist', param: { id: Number(raw) } };
+    }
+    return { view: 'playlists', param: null };
   }
 
   if (cleanPath === '/history') return { view: 'history', param: null };
@@ -132,7 +198,7 @@ export function parseLocation(pathname, search) {
 
   if (cleanPath === '/browse' || cleanPath.startsWith('/browse/')) {
     const sub = cleanPath.slice('/browse'.length).replace(/^\/+/, '');
-    const browsePath = sub ? sub.split('/').map(decodeURIComponent).join('/') : '';
+    const browsePath = sub ? sub.split('/').map(safeDecodeURIComponent).join('/') : '';
     return { view: 'browse', param: browsePath };
   }
 
@@ -163,11 +229,13 @@ function MainLayout({ user, onLogout }) {
   const [selectedPlaylist, setSelectedPlaylist] = useState(() => (route.view === 'playlist' ? route.param : null));
   const [browsePath, setBrowsePath] = useState(() => (route.view === 'browse' ? route.param || '' : ''));
   const [searchQuery, setSearchQuery] = useState(() => (route.view === 'search' ? route.param || '' : ''));
+  const [quickSearchQuery, setQuickSearchQuery] = useState('');
 
   const [addToPlaylistTrack, setAddToPlaylistTrack] = useState(null);
   const [sidebarOpen, setSidebarOpen] = useState(false);
   const [editingTrack, setEditingTrack] = useState(null);
   const [scanVersion, setScanVersion] = useState(0);
+  const handleScanComplete = useCallback(() => setScanVersion((v) => v + 1), []);
 
   const { currentTrack, playTrack, isQueueOpen, isNowPlayingOpen } = usePlayer();
   const mainRef = useScrollRestoration(buildUrl(route.view, route.param));
@@ -177,6 +245,9 @@ function MainLayout({ user, onLogout }) {
       const targetUrl = buildUrl(targetView, param);
       const currentUrl = typeof window !== 'undefined' && window.location ? window.location.pathname + window.location.search : '';
 
+      if (targetView !== 'search') {
+        setQuickSearchQuery('');
+      }
       if (targetView === 'album') setSelectedAlbum(param);
       else if (targetView === 'artist') setSelectedArtist(param);
       else if (targetView === 'playlist') setSelectedPlaylist(param);
@@ -270,7 +341,7 @@ function MainLayout({ user, onLogout }) {
           onViewChange={(v) => navigateTo(v)}
           user={user}
           onLogout={onLogout}
-          onScanComplete={() => setScanVersion((v) => v + 1)}
+          onScanComplete={handleScanComplete}
           open={sidebarOpen}
           onClose={() => setSidebarOpen(false)}
         />
@@ -282,12 +353,12 @@ function MainLayout({ user, onLogout }) {
             onBack={handleBack}
             canGoForward={historyDepth < maxHistoryDepth.current}
             onForward={handleForward}
-            searchQuery={searchQuery}
-            onSearchChange={(q) => {
-              setSearchQuery(q);
-              if (route.view === 'search') navigateTo('search', q, { replace: true });
+            searchQuery={quickSearchQuery}
+            onSearchChange={setQuickSearchQuery}
+            onSubmitSearch={(q) => {
+              setQuickSearchQuery('');
+              navigateTo('search', q);
             }}
-            onSubmitSearch={(q) => navigateTo('search', q)}
             onSelectAlbum={handleAlbumClick}
             onSelectArtist={handleArtistClick}
             onPlayTrack={(track) => playTrack(track, [track])}
@@ -361,7 +432,7 @@ function MainLayout({ user, onLogout }) {
             )}
             {route.view === 'playlist' && activePlaylist && (
               <PlaylistDetailView
-                key={scanVersion}
+                key={`${scanVersion}:${activePlaylist.id}`}
                 playlist={activePlaylist}
                 onBack={handleBack}
                 user={user}
@@ -389,7 +460,7 @@ function MainLayout({ user, onLogout }) {
               <BrowseView
                 key={scanVersion}
                 browsePath={browsePath}
-                onBrowsePathChange={setBrowsePath}
+                onBrowsePathChange={(p) => navigateTo('browse', p)}
                 user={user}
                 onAlbumClick={handleAlbumClick}
                 onArtistClick={handleArtistClick}
@@ -399,6 +470,7 @@ function MainLayout({ user, onLogout }) {
             )}
             {route.view === 'search' && (
               <SearchView
+                key={scanVersion}
                 initialQuery={searchQuery}
                 onQueryChange={(q) => {
                   setSearchQuery(q);
@@ -414,10 +486,26 @@ function MainLayout({ user, onLogout }) {
             {route.view === 'settings' && (
               <SettingsView
                 user={user}
-                onScanComplete={() => setScanVersion((v) => v + 1)}
+                onScanComplete={handleScanComplete}
               />
             )}
-            {route.view === 'admin' && <AdminView user={user} />}
+            {route.view === 'admin' && (
+              user?.is_admin ? (
+                <AdminView user={user} />
+              ) : (
+                <div className="max-w-md mx-auto mt-16 glass-panel rounded-2xl p-6 text-center space-y-3 border border-white/[0.08]">
+                  <h2 className="text-base font-semibold text-white">Access denied</h2>
+                  <p className="text-xs text-surface-400">Administrator privileges are required to view this page.</p>
+                  <button
+                    type="button"
+                    onClick={() => navigateTo('home', null, { replace: true })}
+                    className="btn-primary px-4 py-2 text-xs"
+                  >
+                    <span>Return Home</span>
+                  </button>
+                </div>
+              )
+            )}
           </main>
         </div>
       </div>
@@ -613,12 +701,14 @@ export default function App() {
   }
 
   return (
-    <ThemeProvider>
-      <FavoritesProvider key={user.id}>
-        <PlayerProvider key={user.id} userId={user.id}>
-          <MainLayout user={user} onLogout={handleLogout} />
-        </PlayerProvider>
-      </FavoritesProvider>
-    </ThemeProvider>
+    <AppErrorBoundary>
+      <ThemeProvider>
+        <FavoritesProvider key={user.id}>
+          <PlayerProvider key={user.id} userId={user.id}>
+            <MainLayout user={user} onLogout={handleLogout} />
+          </PlayerProvider>
+        </FavoritesProvider>
+      </ThemeProvider>
+    </AppErrorBoundary>
   );
 }

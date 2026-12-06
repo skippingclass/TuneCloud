@@ -42,9 +42,30 @@ export function LastfmSettings() {
   const [notice, setNotice] = useState('');
   const [busy, setBusy] = useState(false);
   const started = useRef(false);
+  const mountedRef = useRef(true);
+  const loadAbortRef = useRef(null);
+  const loadReqIdRef = useRef(0);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      loadAbortRef.current?.abort();
+    };
+  }, []);
 
   async function load(page = offset, syncDraft = true) {
-    const [next, queue, nextRules] = await Promise.all([api.lastfm(), api.lastfmQueue(page), api.lastfmRules()]);
+    loadAbortRef.current?.abort();
+    const controller = new AbortController();
+    loadAbortRef.current = controller;
+    const reqId = ++loadReqIdRef.current;
+    const opts = { signal: controller.signal };
+    const [next, queue, nextRules] = await Promise.all([
+      api.lastfm(opts),
+      api.lastfmQueue(page, opts),
+      api.lastfmRules(opts),
+    ]);
+    if (!mountedRef.current || controller.signal.aborted || reqId !== loadReqIdRef.current) return;
     const boundedSettings = { ...next.settings };
     for (const [key, max] of Object.entries(sliderMax)) boundedSettings[key] = Math.min(boundedSettings[key], max);
     setStatus(next); setDraft(previous => syncDraft || !previous ? boundedSettings : previous);
@@ -53,9 +74,19 @@ export function LastfmSettings() {
 
   async function action(fn, { page = offset, syncDraft = false, message = '' } = {}) {
     setBusy(true); setError(''); setNotice('');
-    try { await fn(); lastfmChanged(); await load(page, syncDraft); setNotice(message); }
-    catch (e) { setError(e.message); if (!status) await load(0, true).catch(() => {}); }
-    finally { setBusy(false); }
+    try {
+      await fn();
+      if (!mountedRef.current) return;
+      lastfmChanged();
+      await load(page, syncDraft);
+      if (mountedRef.current) setNotice(message);
+    } catch (e) {
+      if (!mountedRef.current || e?.name === 'AbortError') return;
+      setError(e.message);
+      if (!status) await load(0, true).catch(() => {});
+    } finally {
+      if (mountedRef.current) setBusy(false);
+    }
   }
 
   useEffect(() => {
@@ -71,7 +102,11 @@ export function LastfmSettings() {
         if (!token) throw new Error('Authorization was cancelled. Connect again.');
         await api.lastfmComplete({ state, token });
       }, { syncDraft: true });
-    } else load(0).catch(e => setError(e.message));
+    } else {
+      load(0).catch((e) => {
+        if (mountedRef.current && e?.name !== 'AbortError') setError(e.message);
+      });
+    }
   }, []);
 
   const handleSaveCredentials = event => {
@@ -90,7 +125,10 @@ export function LastfmSettings() {
     }, { syncDraft: true, message: 'API credentials saved' });
   };
 
-  const dirty = draft && status && Object.keys(defaults).some(key => draft[key] !== status.settings[key]);
+  const dirty = draft && status && Object.keys(defaults).some((key) => {
+    const serverVal = sliderMax[key] != null ? Math.min(status.settings[key], sliderMax[key]) : status.settings[key];
+    return draft[key] !== serverVal;
+  });
   const change = (key, value) => { setDraft(previous => ({ ...previous, [key]: value })); setNotice(''); };
   const ruleCount = rules.tracks.length + rules.artists.length;
   const canUseCustomKey = status?.canConfigureCustomKey !== false;

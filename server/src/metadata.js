@@ -46,17 +46,27 @@ export async function prepareTrackMetadataBatch(client, records) {
     );
   }
   const artists = names.length
-    ? (await client.query('SELECT id, name FROM artists WHERE LOWER(name) = ANY($1::text[])', [names.map(n => n.toLowerCase())])).rows
+    ? (await client.query('SELECT id, name, LOWER(name) AS lower_name FROM artists WHERE LOWER(name) = ANY($1::text[])', [names.map(n => n.toLowerCase())])).rows
     : [];
-  const byName = new Map(artists.map(a => [a.name.toLowerCase(), a.id]));
+  const byName = new Map();
+  for (const a of artists) {
+    byName.set(a.lower_name, a.id);
+    byName.set(a.name.toLowerCase(), a.id);
+  }
   for (const record of records) {
     for (const field of ['artists', 'albumArtists']) {
-      record.metadata[field] = (record.metadata[field] || []).map(a => ({ ...a, id: String(byName.get(a.name.toLowerCase())) }));
+      record.metadata[field] = (record.metadata[field] || []).map((a) => {
+        const resolvedId = byName.get(a.name.toLowerCase());
+        return resolvedId != null ? { ...a, id: String(resolvedId) } : { ...a };
+      });
     }
-    record.metadata.contributors = (record.metadata.composers || []).map(name => ({
-      role: 'composer',
-      artist: { name, id: String(byName.get(name.toLowerCase())) },
-    }));
+    record.metadata.contributors = (record.metadata.composers || []).map((name) => {
+      const resolvedId = byName.get(name.toLowerCase());
+      return {
+        role: 'composer',
+        artist: resolvedId != null ? { name, id: String(resolvedId) } : { name },
+      };
+    });
     record.composer = record.metadata.composers?.length ? record.metadata.composers.join(', ') : null;
   }
 }
@@ -78,14 +88,14 @@ export async function syncTrackCreditsAndMbids(client, records) {
      SELECT t.id, (a->>'id')::int, role, a->>'name' FROM tracks t
      CROSS JOIN (VALUES ('artist','artists'),('albumartist','albumArtists')) roles(role, field)
      CROSS JOIN LATERAL jsonb_array_elements(t.metadata->roles.field) a
-     WHERE t.file_path = ANY($1::text[]) ON CONFLICT DO NOTHING`,
+     WHERE t.file_path = ANY($1::text[]) AND (a->>'id') ~ '^[0-9]+$' ON CONFLICT DO NOTHING`,
     [paths]
   );
   await client.query(
     `INSERT INTO track_credits(track_id, artist_id, role, credited_as)
      SELECT t.id, (c->'artist'->>'id')::int, 'composer', c->'artist'->>'name' FROM tracks t
      CROSS JOIN LATERAL jsonb_array_elements(t.metadata->'contributors') c
-     WHERE t.file_path = ANY($1::text[]) ON CONFLICT DO NOTHING`,
+     WHERE t.file_path = ANY($1::text[]) AND (c->'artist'->>'id') ~ '^[0-9]+$' ON CONFLICT DO NOTHING`,
     [paths]
   );
 

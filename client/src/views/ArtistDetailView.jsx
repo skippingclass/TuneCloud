@@ -433,7 +433,10 @@ export function ArtistDetailView({
                         track={track}
                         index={idx}
                         displayIndex={idx + 1}
-                        onPlay={(t) => playTrack(t, popularTracks)}
+                        onPlay={(t) => {
+                          const playable = popularTracks.filter((tr) => tr.available !== false);
+                          playTrack(t, playable.length > 0 ? playable : [t]);
+                        }}
                         isPlaying={currentTrack?.id === track.id}
                         user={user}
                         onEditTags={onEditTags}
@@ -578,10 +581,15 @@ export function ArtistDetailView({
                     </div>
 
                     <div className="glass-panel rounded-2xl overflow-hidden border border-white/[0.06]">
+                      {selection.toolbarFor(group.tracks)}
                       <table className="w-full text-left border-collapse">
                         <tbody className="divide-y divide-white/[0.03]">
                           {(() => {
                             const { discs, isMultiDisc } = groupTracksByDisc(group.tracks);
+                            const playGroupTrack = (t) => {
+                              const playable = group.tracks.filter((tr) => tr.available !== false);
+                              playTrack(t, playable.length > 0 ? playable : [t]);
+                            };
                             if (!isMultiDisc) {
                               return group.tracks.map((track, idx) => (
                                 <TrackRow
@@ -589,7 +597,7 @@ export function ArtistDetailView({
                                   key={track.id}
                                   track={track}
                                   index={idx}
-                                  onPlay={(t) => playTrack(t, tracks)}
+                                  onPlay={playGroupTrack}
                                   isPlaying={currentTrack?.id === track.id}
                                   user={user}
                                   onEditTags={onEditTags}
@@ -618,7 +626,7 @@ export function ArtistDetailView({
                                     key={track.id}
                                     track={track}
                                     index={discIdx}
-                                    onPlay={(t) => playTrack(t, tracks)}
+                                    onPlay={playGroupTrack}
                                     isPlaying={currentTrack?.id === track.id}
                                     user={user}
                                     onEditTags={onEditTags}

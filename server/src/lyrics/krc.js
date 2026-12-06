@@ -50,17 +50,25 @@ export function krcToTtml(krcText) {
   const lines = raw.split(/\r?\n/);
   if (lines.length > MAX_LINES) return '';
 
+  let offset = 0;
   const paragraphs = [];
 
   for (const rawLine of lines) {
     if (rawLine.length > MAX_LINE_LENGTH) return '';
     const line = rawLine.trim();
+    const offM = line.match(/^\[offset:([+-]?\d+)\]$/i);
+    if (offM) {
+      const parsed = Number(offM[1]);
+      if (Number.isSafeInteger(parsed)) offset = parsed;
+      continue;
+    }
     const m = line.match(LINE_RE);
     if (!m) continue;
 
-    const lineStart = Number(m[1]);
+    const rawLineStart = Number(m[1]);
     const lineDur = Number(m[2]);
-    if (!Number.isSafeInteger(lineStart) || !Number.isSafeInteger(lineDur)) continue;
+    if (!Number.isSafeInteger(rawLineStart) || !Number.isSafeInteger(lineDur)) continue;
+    const lineStart = Math.max(0, rawLineStart + offset);
     const lineEnd = lineStart + Math.max(0, lineDur);
     const rest = m[3];
 

@@ -68,20 +68,37 @@ export function encryptSubsonicSecret(plaintext) {
   return `${iv.toString('hex')}:${cipher.getAuthTag().toString('hex')}:${enc.toString('hex')}`;
 }
 
+function tryDecryptWithKey(encryptedStr, key) {
+  if (typeof encryptedStr !== 'string') return null;
+  const parts = encryptedStr.split(':');
+  if (parts.length !== 3) return null;
+  try {
+    const [iv, tag, data] = parts.map(s => Buffer.from(s, 'hex'));
+    if (iv.length !== 12 || tag.length !== 16) return null;
+    const decipher = crypto.createDecipheriv('aes-256-gcm', key, iv, { authTagLength: 16 });
+    decipher.setAuthTag(tag);
+    return Buffer.concat([decipher.update(data), decipher.final()]).toString('utf8');
+  } catch {
+    return null;
+  }
+}
+
 export function decryptSubsonicSecret(encryptedStr) {
   if (typeof encryptedStr !== 'string') return null;
   const encKey = getEncKey();
   const legacyKey = getLegacyKey();
   const keys = encKey === legacyKey ? [encKey] : [encKey, legacyKey];
   for (const key of keys) {
-    try {
-      const [iv, tag, data] = encryptedStr.split(':').map(s => Buffer.from(s, 'hex'));
-      const decipher = crypto.createDecipheriv('aes-256-gcm', key, iv);
-      decipher.setAuthTag(tag);
-      return Buffer.concat([decipher.update(data), decipher.final()]).toString('utf8');
-    } catch { /* Try the legacy key when migrating an existing installation. */ }
+    const plain = tryDecryptWithKey(encryptedStr, key);
+    if (plain !== null) return plain;
   }
   return null;
+}
+
+export function needsSubsonicSecretRefresh(encryptedStr, plaintext) {
+  if (!encryptedStr || typeof encryptedStr !== 'string') return true;
+  // Only rewrite when missing, mismatched, or still encrypted under the legacy key.
+  return tryDecryptWithKey(encryptedStr, getEncKey()) !== plaintext;
 }
 
 // Re-encrypt existing credentials once an independent key is configured, while

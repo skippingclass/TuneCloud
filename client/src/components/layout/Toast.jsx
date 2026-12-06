@@ -1,5 +1,5 @@
 import { useState, useEffect } from 'react';
-import { AlertCircle, CheckCircle, Info } from 'lucide-react';
+import { AlertCircle, AlertTriangle, CheckCircle, Info } from 'lucide-react';
 
 let toastId = 0;
 const toastListeners = new Set();
@@ -35,11 +35,15 @@ export function ToastContainer() {
           className={`pointer-events-auto glass-panel px-4 py-3 rounded-2xl shadow-glass flex items-center gap-3 text-sm animate-slide-left border ${
             t.type === 'error'
               ? 'border-rose-500/40 text-rose-200'
+              : t.type === 'warning'
+              ? 'border-amber-500/40 text-amber-200'
               : 'border-accent/40 text-surface-100'
           }`}
         >
           {t.type === 'error' ? (
             <AlertCircle className="w-5 h-5 text-rose-400 shrink-0" />
+          ) : t.type === 'warning' ? (
+            <AlertTriangle className="w-5 h-5 text-amber-400 shrink-0" />
           ) : t.type === 'success' ? (
             <CheckCircle className="w-5 h-5 text-accent shrink-0" />
           ) : (

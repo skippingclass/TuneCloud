@@ -66,7 +66,7 @@ export function createLastfmTracker(userId, { client = api, storage = localStora
     get status() { return status; },
     sample(listening, trackId, duration) {
       if (!active() || !listening.startedAt || !status) return;
-      if (!listening.lastfmConnection) listening.lastfmConnection = status.configured && status.connected && status.settings.enabled ? status.connectionId : null;
+      if (listening.lastfmConnection === undefined) listening.lastfmConnection = status.configured && status.connected && status.settings.enabled ? status.connectionId : null;
       if (!listening.lastfmConnection || listening.lastfmConnection !== status.connectionId || !status.settings.enabled || status.needsReauth) return;
       const event = { trackId: Number(trackId), eventId: listening.eventId, connectionId: listening.lastfmConnection, startedAt: listening.startedAt };
       if (!listening.nowPlayingSent && Number.isFinite(duration) && duration > status.settings.min_duration) {

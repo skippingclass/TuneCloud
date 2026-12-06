@@ -14,7 +14,7 @@ function extractDurationMs(obj) {
   }
   if (obj.duration !== undefined) {
     const d = Number(obj.duration);
-    if (Number.isFinite(d) && d > 0) return d > 10000 ? Math.round(d) : Math.round(d * 1000);
+    if (Number.isFinite(d) && d > 0) return d > 3600 ? Math.round(d) : Math.round(d * 1000);
   }
   return 0;
 }
@@ -81,7 +81,6 @@ export async function fetchUnisonLyrics(meta, opts = {}) {
         const parsed = parseUnisonPayload(detailObj, target.durationMs);
         if (parsed) return parsed;
       }
-      break;
     }
   }
   return null;

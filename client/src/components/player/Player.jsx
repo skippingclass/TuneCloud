@@ -10,7 +10,7 @@ import { ArtistLinks } from '../common/ArtistLinks.jsx';
 const time = sec => `${Math.floor(Math.max(0, sec || 0) / 60)}:${String(Math.floor(Math.max(0, sec || 0) % 60)).padStart(2, '0')}`;
 
 export function Player({ onGoToAlbum, onGoToArtist, onAddToPlaylist }) {
-  const { currentTrack: track, setIsNowPlayingOpen, isPlaying, currentTime, duration, volume, muted, repeat, shuffle,
+  const { currentTrack: track, audioRef, streamOffsetRef, setIsNowPlayingOpen, isPlaying, currentTime, duration, volume, muted, repeat, shuffle,
     isLyricsOpen, setIsLyricsOpen, playerView, setPlayerView, isNowPlayingOpen, isQueueOpen, setIsQueueOpen, togglePlay, seek, next, prev, setVolume,
     toggleMute, toggleRepeat, toggleShuffle, clearQueue, hasNext, hasPrev } = usePlayer();
   const { isTrackStarred, toggleFavoriteTrack } = useFavorites();
@@ -24,21 +24,30 @@ export function Player({ onGoToAlbum, onGoToArtist, onAddToPlaylist }) {
   useEffect(() => {
     const handler = event => {
       if (!track || event.ctrlKey || event.metaKey || event.altKey || event.shiftKey || event.repeat) return;
-      if (['INPUT', 'TEXTAREA', 'SELECT', 'BUTTON', 'A'].includes(event.target?.tagName) || event.target?.isContentEditable || document.querySelector('[role="dialog"]')) return;
+      const target = event.target;
+      if (
+        ['INPUT', 'TEXTAREA', 'SELECT', 'BUTTON', 'A', 'TR'].includes(target?.tagName)
+        || target?.isContentEditable
+        || target?.getAttribute?.('role') === 'button'
+        || document.querySelector('[role="alertdialog"], [role="dialog"]:not(.lyrics-modal), .lyrics-tools-popover')
+      ) return;
+      const livePos = audioRef?.current && Number.isFinite(audioRef.current.currentTime)
+        ? (streamOffsetRef?.current || 0) + audioRef.current.currentTime
+        : 0;
       if (event.key === ' ') { event.preventDefault(); togglePlay(); }
-      else if (event.key === 'ArrowRight') { event.preventDefault(); seek(currentTime + 10); }
-      else if (event.key === 'ArrowLeft') { event.preventDefault(); seek(currentTime - 10); }
+      else if (event.key === 'ArrowRight') { event.preventDefault(); seek(livePos + 10); }
+      else if (event.key === 'ArrowLeft') { event.preventDefault(); seek(Math.max(0, livePos - 10)); }
     };
     window.addEventListener('keydown', handler);
     return () => window.removeEventListener('keydown', handler);
-  }, [track, currentTime, togglePlay, seek]);
+  }, [track, audioRef, streamOffsetRef, togglePlay, seek]);
   if (!track) return null;
   const openNowPlaying = () => { setIsQueueOpen(false); setIsNowPlayingOpen(value => !value); };
   const openQueue = () => { setIsNowPlayingOpen(false); setIsQueueOpen(value => !value); };
   const openFullPlayer = view => { setPlayerView(view); setIsQueueOpen(false); setIsLyricsOpen(true); };
   const title = track.title || track.fileName || track.file_name;
   const starred = isTrackStarred(track.id);
-  const canOpenAlbum = Boolean(track.album_id || track.album);
+  const canOpenAlbum = track.album_id != null;
   const goAlbum = () => onGoToAlbum?.({ id: track.album_id, title: track.album, artist: track.artist, cover_path: track.cover_path });
   const progress = duration > 0 ? Math.min(100, currentTime / duration * 100) : 0;
   return <>

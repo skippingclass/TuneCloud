@@ -135,6 +135,8 @@ export function EditTrackModal({ track, onClose, onSaved }) {
               <input id={`${formId}-trackNumber`}
                 type="number"
                 min="0"
+                max="9999"
+                step="1"
                 className="glass-input w-full font-mono"
                 value={form.trackNumber}
                 onChange={set('trackNumber')}
@@ -147,6 +149,8 @@ export function EditTrackModal({ track, onClose, onSaved }) {
               <input id={`${formId}-year`}
                 type="number"
                 min="0"
+                max="9999"
+                step="1"
                 className="glass-input w-full font-mono"
                 value={form.year}
                 onChange={set('year')}
@@ -168,8 +172,15 @@ export function EditTrackModal({ track, onClose, onSaved }) {
             {['albumArtist', 'composer', 'discNumber', 'discTotal'].map(field => (
               <label key={field} className="block text-xs text-surface-400">
                 {{ albumArtist: 'Album Artist', composer: 'Composer', discNumber: 'Disc #', discTotal: 'Total Discs' }[field]}
-                <input className="glass-input w-full mt-1" type={field.startsWith('disc') ? 'number' : 'text'} min={field.startsWith('disc') ? '0' : undefined}
-                  value={form[field]} onChange={set(field)} />
+                <input
+                  className="glass-input w-full mt-1"
+                  type={field.startsWith('disc') ? 'number' : 'text'}
+                  min={field.startsWith('disc') ? '0' : undefined}
+                  max={field.startsWith('disc') ? '9999' : undefined}
+                  step={field.startsWith('disc') ? '1' : undefined}
+                  value={form[field]}
+                  onChange={set(field)}
+                />
               </label>
             ))}
           </div>

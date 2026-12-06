@@ -103,6 +103,9 @@ export function LyricsContent({ enabled = true, compact = false, result = null, 
   const activeLine = useRef(null);
   const scroll = useRef(null);
   const clockRef = useRef(null);
+  const currentTimeRef = useRef(currentTime);
+  currentTimeRef.current = currentTime;
+  const applyFrameRef = useRef(null);
   if (!clockRef.current) clockRef.current = new SpicyPlaybackClock();
 
   useEffect(() => {
@@ -182,9 +185,12 @@ export function LyricsContent({ enabled = true, compact = false, result = null, 
 
     const applyFrame = (nowMs) => {
       const audio = audioRef?.current;
-      const measuredMs = (audio ? (streamOffsetRef?.current || 0) + audio.currentTime : currentTime) * 1000;
+      const streamOff = streamOffsetRef?.current || 0;
+      const measuredMs = (audio ? streamOff + audio.currentTime : currentTimeRef.current) * 1000;
       const speed = audio?.playbackRate || 1;
-      const durMs = ((audio?.duration && Number.isFinite(audio.duration) ? audio.duration : duration) || 0) * 1000;
+      const audioFullDur = audio?.duration && Number.isFinite(audio.duration) ? streamOff + audio.duration : 0;
+      const effDurSec = Math.max(duration || 0, audioFullDur);
+      const durMs = effDurSec * 1000;
       const smoothMs = clockRef.current.positionMs(measuredMs, isPlaying, speed, nowMs, durMs);
       const t = smoothMs - offsetMs - BLOOM.POSITION_SHIFT_MS;
 
@@ -226,10 +232,27 @@ export function LyricsContent({ enabled = true, compact = false, result = null, 
       }
     };
 
+    const resetInlineStyles = () => {
+      if (dotsGroupEl) {
+        dotsGroupEl.style.removeProperty('--dot-group-scale');
+        dotsGroupEl.style.removeProperty('--dot-group-opacity');
+      }
+      for (const dotEl of dotEls) {
+        dotEl.style.removeProperty('--dot-opacity');
+        dotEl.style.removeProperty('--dot-glow');
+      }
+      for (const bg of bgTrackers) {
+        bg.el.style.removeProperty('--bg-presence');
+      }
+    };
+
+    applyFrameRef.current = applyFrame;
     applyFrame(typeof performance !== 'undefined' ? performance.now() : Date.now());
     if (!isPlaying || reducedMotion || typeof requestAnimationFrame !== 'function') {
       return () => {
+        if (applyFrameRef.current === applyFrame) applyFrameRef.current = null;
         window.removeEventListener?.('resize', onResize);
+        resetInlineStyles();
       };
     }
 
@@ -240,10 +263,18 @@ export function LyricsContent({ enabled = true, compact = false, result = null, 
     };
     rafId = requestAnimationFrame(tick);
     return () => {
+      if (applyFrameRef.current === applyFrame) applyFrameRef.current = null;
       window.removeEventListener?.('resize', onResize);
       if (rafId) cancelAnimationFrame(rafId);
+      resetInlineStyles();
     };
-  }, [activeLineObj, activeIsInterlude, activeWordTokens, activeBgGroups, wordBloomActive, hasActiveBgAnimation, lyricsGlow, isPlaying, audioRef, currentTime, duration, offsetMs]);
+  }, [activeLineObj, activeIsInterlude, activeWordTokens, activeBgGroups, wordBloomActive, hasActiveBgAnimation, lyricsGlow, isPlaying, audioRef, streamOffsetRef, duration, offsetMs]);
+
+  // Repaint paused / reduced-motion scrub updates without tearing down RAF or re-measuring spans on every timeupdate.
+  useEffect(() => {
+    if (isPlaying) return;
+    applyFrameRef.current?.(typeof performance !== 'undefined' ? performance.now() : Date.now());
+  }, [currentTime, isPlaying]);
 
   return (
     <div

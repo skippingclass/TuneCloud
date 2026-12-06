@@ -2,9 +2,12 @@ export function parseArtistTokens(artistStr, artists = []) {
   if (!artistStr || typeof artistStr !== 'string') return [];
   // Matches delimiters while capturing them: explicit participant separators; ampersands and slashes may be part of a band name
   const regex = /(\s*[,;]\s*|\s+(?:feat\.?|ft\.?|featuring|vs\.?)\s+)/gi;
-  // Protect explicit artist names before splitting display delimiters: a band
-  // such as Earth, Wind & Fire can itself be followed by "feat. Guest".
-  const names = artists.map(a => a.name).filter(Boolean).sort((a, b) => b.length - a.length);
+  // Protect explicit artist names that contain a display delimiter (e.g. "Earth, Wind & Fire",
+  // "Tyler, The Creator") so short names like "A" or "S" never match inside "feat." or "vs.".
+  const names = artists
+    .map(a => a?.name)
+    .filter(name => typeof name === 'string' && name.trim() && /(\s*[,;]\s*|\s+(?:feat\.?|ft\.?|featuring|vs\.?)\s+)/i.test(name))
+    .sort((a, b) => b.length - a.length);
   if (!names.length) return artistStr.split(regex);
   const protectedNames = [];
   const pattern = names.map(name => name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('|');

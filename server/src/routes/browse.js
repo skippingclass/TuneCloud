@@ -121,17 +121,18 @@ export default async function browseRoutes(fastify) {
       [limit, offset]
     );
 
-    const albums = Object.create(null);
+    const albums = new Map();
     for (const track of rows) {
       const albumKey = String(track.album_id ?? 'unknown');
-      if (!albums[albumKey]) {
-        albums[albumKey] = {
+      if (!albums.has(albumKey)) {
+        albums.set(albumKey, {
+          id: track.album_id ?? null,
           title: track.album || 'Unknown',
           artist: track.artist,
           tracks: [],
-        };
+        });
       }
-      albums[albumKey].tracks.push({
+      albums.get(albumKey).tracks.push({
         id: track.id,
         title: track.title || track.file_name,
         fileName: track.file_name,
@@ -141,6 +142,6 @@ export default async function browseRoutes(fastify) {
       });
     }
 
-    return Object.values(albums);
+    return [...albums.values()];
   });
 }

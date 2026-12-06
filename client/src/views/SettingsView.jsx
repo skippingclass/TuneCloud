@@ -38,7 +38,7 @@ export function SettingsView({ user, onScanComplete }) {
     setLyricsGlow,
     resetAppearance,
   } = useTheme();
-  const { scanning, progress, connectionLost, startScan } = useLibraryScan(onScanComplete);
+  const { scanning, progress, connectionLost, startScan } = useLibraryScan(onScanComplete, { enabled: Boolean(user?.is_admin) });
   const total = progress?.toProcess || progress?.total || 0;
   const percentage = progress?.phase === 'processing' && total > 0 ? Math.round((progress.processed || 0) / total * 100)
     : progress?.phase === 'covers' && progress.coversTotal > 0 ? Math.round((progress.coversExtracted || 0) / progress.coversTotal * 100) : null;

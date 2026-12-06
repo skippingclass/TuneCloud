@@ -257,16 +257,17 @@ export function pickSearchResult(results, target) {
 
   for (const item of results.slice(0, 5)) {
     if (!item || typeof item.id !== 'string' || !/^[A-Za-z0-9]{10,40}$/.test(item.id)) continue;
-    const itemDur = Number(item.duration);
-    const durDiff = hasDuration && Number.isFinite(itemDur) ? Math.abs(itemDur - targetDuration) : 0;
+    const hasItemDur = item.duration != null && item.duration !== '' && Number.isFinite(Number(item.duration)) && Number(item.duration) > 0;
+    const itemDur = hasItemDur ? Number(item.duration) : NaN;
+    const durDiff = hasDuration && hasItemDur ? Math.abs(itemDur - targetDuration) : 0;
 
     if (item.tier === 'exact') {
-      if (hasDuration && Number.isFinite(itemDur) && durDiff > 6) continue;
+      if (hasDuration && hasItemDur && durDiff > 6) continue;
       return item;
     }
 
     if (item.tier === 'likely') {
-      if (hasDuration && (!Number.isFinite(itemDur) || durDiff > 3.5)) continue;
+      if (hasDuration && (!hasItemDur || durDiff > 3.5)) continue;
       if (titleKey(item.title) !== targetTitle) continue;
       const itemArtists = Array.isArray(item.artists) ? item.artists.map(a => normalized(cleanTrackArtist(a))).filter(Boolean) : [];
       if (targetArtists.length > 0 && !itemArtists.some(a => targetArtists.includes(a))) continue;
@@ -365,7 +366,8 @@ async function lookup(target, options) {
   if (Array.isArray(match.variants) && match.variants.length > 0) {
     const variant = match.variants.find(v => {
       if (!v || typeof v.id !== 'string' || v.id === match.id || !/^[A-Za-z0-9]{10,40}$/.test(v.id)) return false;
-      if (Number.isFinite(dur) && dur > 0 && Number.isFinite(Number(v.duration))) {
+      const hasVarDur = v.duration != null && v.duration !== '' && Number.isFinite(Number(v.duration)) && Number(v.duration) > 0;
+      if (Number.isFinite(dur) && dur > 0 && hasVarDur) {
         return Math.abs(Number(v.duration) - dur) <= 2.5;
       }
       return true;

@@ -365,7 +365,18 @@ class NativeScannerClient {
 }
 
 let defaultClient;
-export function getNativeScanner() { return defaultClient ??= createNativeScannerClient(); }
+let lastRespawnAt = 0;
+const RESPAWN_COOLDOWN_MS = 5000;
+export function getNativeScanner() {
+  if (defaultClient && (defaultClient.state === 'failed' || defaultClient.state === 'closed')) {
+    const now = Date.now();
+    if (now - lastRespawnAt >= RESPAWN_COOLDOWN_MS) {
+      lastRespawnAt = now;
+      defaultClient = createNativeScannerClient();
+    }
+  }
+  return defaultClient ??= createNativeScannerClient();
+}
 export async function closeNativeScanner() {
   const client = defaultClient;
   if (client) {

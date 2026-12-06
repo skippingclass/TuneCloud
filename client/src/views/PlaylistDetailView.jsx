@@ -87,6 +87,7 @@ export function PlaylistDetailView({
 }) {
   const [data, setData] = useState(null);
   const [loading, setLoading] = useState(true);
+  const [reordering, setReordering] = useState(false);
   const { confirm, confirmation } = useConfirmation();
   const [editingModal, setEditingModal] = useState(false);
   const { currentTrack, isPlaying, playTrack, togglePlay } = usePlayer();
@@ -115,7 +116,12 @@ export function PlaylistDetailView({
   const canManage = data?.is_owner || user?.is_admin;
 
   const isThisPlaylist =
-    currentTrack && tracks.some((t) => t.id === currentTrack.id);
+    Boolean(currentTrack) &&
+    tracks.some((t) =>
+      t.playlist_track_id != null
+        ? currentTrack.playlist_track_id === t.playlist_track_id && currentTrack.id === t.id
+        : currentTrack.id === t.id,
+    );
   const isThisPlaylistPlaying = isThisPlaylist && isPlaying;
 
   const handlePlayAll = () => {
@@ -160,7 +166,7 @@ export function PlaylistDetailView({
   };
 
   const handleMoveTrack = async (index, direction) => {
-    if (!canManage) return;
+    if (!canManage || reordering) return;
     const targetIndex = index + direction;
     if (targetIndex < 0 || targetIndex >= tracks.length) return;
 
@@ -168,6 +174,7 @@ export function PlaylistDetailView({
     const [moved] = newTracks.splice(index, 1);
     newTracks.splice(targetIndex, 0, moved);
 
+    setReordering(true);
     setData((prev) => ({ ...prev, tracks: newTracks }));
 
     try {
@@ -176,6 +183,8 @@ export function PlaylistDetailView({
     } catch (err) {
       toast(`Failed to update order: ${err.message}`, 'error');
       loadPlaylist();
+    } finally {
+      setReordering(false);
     }
   };
 
@@ -362,6 +371,7 @@ export function PlaylistDetailView({
                   <th className="px-3 sm:px-4 py-3 hidden sm:table-cell">Artist</th>
                   <th className="px-3 sm:px-4 py-3 hidden md:table-cell">Album</th>
                   <th className="px-3 sm:px-4 py-3 text-right hidden sm:table-cell">Duration</th>
+                  <th className="px-2 py-3 text-center hidden lg:table-cell">Format</th>
                   {canManage && <th className="px-2 py-3 w-16 text-center">Order</th>}
                   <th className="px-2 py-3 w-9"></th>
                 </tr>
@@ -377,8 +387,11 @@ export function PlaylistDetailView({
                       index={index}
                       displayIndex={index + 1}
                       isCurrentTrack={isCurrent}
-                      isPlaying={isCurrent && isPlaying}
-                      onPlay={() => playTrack(track, tracks)}
+                      isPlaying={isCurrent}
+                      onPlay={() => {
+                        const playable = tracks.filter((tr) => tr.available !== false);
+                        playTrack(track, playable.length > 0 ? playable : [track]);
+                      }}
                       user={user}
                       onGoToAlbum={onGoToAlbum}
                       onGoToArtist={onGoToArtist}
@@ -392,7 +405,7 @@ export function PlaylistDetailView({
                             onClick={(e) => e.stopPropagation()}
                           >
                             <button
-                              disabled={index === 0}
+                              disabled={reordering || index === 0}
                               onClick={() => handleMoveTrack(index, -1)}
                               className="p-1 hover:text-white disabled:opacity-20 disabled:cursor-not-allowed rounded"
                               title="Move up"
@@ -400,7 +413,7 @@ export function PlaylistDetailView({
                               <ChevronUp className="w-3.5 h-3.5" />
                             </button>
                             <button
-                              disabled={index === tracks.length - 1}
+                              disabled={reordering || index === tracks.length - 1}
                               onClick={() => handleMoveTrack(index, 1)}
                               className="p-1 hover:text-white disabled:opacity-20 disabled:cursor-not-allowed rounded"
                               title="Move down"

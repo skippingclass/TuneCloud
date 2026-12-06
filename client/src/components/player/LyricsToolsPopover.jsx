@@ -85,7 +85,23 @@ export function LyricsToolsPopover({
   const popoverRef = useRef(null);
   const fileInputRef = useRef(null);
   const offsetTimerRef = useRef(null);
+  const pendingOffsetSaveRef = useRef(null);
   const searchAbortRef = useRef(null);
+  const mountedRef = useRef(true);
+  const currentTrackIdRef = useRef(track?.id);
+  currentTrackIdRef.current = track?.id;
+
+  const flushPendingOffsetSave = () => {
+    if (offsetTimerRef.current) {
+      clearTimeout(offsetTimerRef.current);
+      offsetTimerRef.current = null;
+    }
+    const pending = pendingOffsetSaveRef.current;
+    if (pending) {
+      pendingOffsetSaveRef.current = null;
+      api.lyricsSetOffset(pending.trackId, pending.offsetMs).catch(() => {});
+    }
+  };
 
   const offsetMs = Number(lyricsData?.offsetMs || 0) || 0;
   const hasLoadedLyrics = Boolean(lyricsData && !lyricsData.notFound);
@@ -97,6 +113,14 @@ export function LyricsToolsPopover({
 
   // Reset per-track draft state when track changes
   useEffect(() => {
+    flushPendingOffsetSave();
+    searchAbortRef.current?.abort();
+    searchAbortRef.current = null;
+    setSearching(false);
+    setSelectingKey(null);
+    setImporting(false);
+    setResetting(false);
+    setOffsetSaving(false);
     setQueryTitle(track?.title || track?.file_name || track?.fileName || '');
     setQueryArtist(track?.artist || '');
     setCandidates([]);
@@ -106,13 +130,17 @@ export function LyricsToolsPopover({
     setImportFileName('');
     setImportError(null);
     setOffsetError(null);
-    searchAbortRef.current?.abort();
   }, [track?.id]);
 
-  // Cleanup timers/requests on unmount
-  useEffect(() => () => {
-    clearTimeout(offsetTimerRef.current);
-    searchAbortRef.current?.abort();
+  // Flush pending debounced offset save & abort in-flight search on unmount
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      flushPendingOffsetSave();
+      searchAbortRef.current?.abort();
+      searchAbortRef.current = null;
+    };
   }, []);
 
   // Outside click & Escape dismiss (capture phase so Escape doesn't close LyricsModal)
@@ -140,27 +168,31 @@ export function LyricsToolsPopover({
 
   const runCandidateSearch = async (titleOverride, artistOverride) => {
     if (!track?.id) return;
+    const targetTrackId = track.id;
     searchAbortRef.current?.abort();
     const controller = new AbortController();
     searchAbortRef.current = controller;
     setSearching(true);
     setSearchError(null);
     try {
-      const params = { id: track.id };
+      const params = { id: targetTrackId };
       const t = (titleOverride ?? queryTitle).trim();
       const a = (artistOverride ?? queryArtist).trim();
       if (t) params.title = t;
       if (a) params.artist = a;
       const res = await api.lyricsCandidates(params, { signal: controller.signal });
-      if (controller.signal.aborted) return;
+      if (controller.signal.aborted || !mountedRef.current || currentTrackIdRef.current !== targetTrackId) return;
       setCandidates(Array.isArray(res?.candidates) ? res.candidates : []);
-      setSearchedTrackId(track.id);
+      setSearchedTrackId(targetTrackId);
     } catch (err) {
-      if (!controller.signal.aborted && err?.name !== 'AbortError') {
+      if (!controller.signal.aborted && err?.name !== 'AbortError' && mountedRef.current && currentTrackIdRef.current === targetTrackId) {
         setSearchError('Could not search lyric providers.');
       }
     } finally {
-      if (!controller.signal.aborted) setSearching(false);
+      if (searchAbortRef.current === controller) {
+        searchAbortRef.current = null;
+        if (mountedRef.current) setSearching(false);
+      }
     }
   };
 
@@ -169,24 +201,36 @@ export function LyricsToolsPopover({
     if (open && tab === 'match' && track?.id && searchedTrackId !== track.id && !searching) {
       runCandidateSearch(track?.title || track?.file_name || track?.fileName || '', track?.artist || '');
     }
-  }, [open, tab, track?.id, searchedTrackId]);
+  }, [open, tab, track?.id, searchedTrackId, searching]);
 
   if (!open || !track) return null;
 
   const scheduleOffsetSave = (nextMs) => {
     const clamped = Math.max(-2000, Math.min(2000, Math.round(nextMs)));
+    const targetTrackId = track.id;
     onLiveOffset?.(clamped);
     setOffsetError(null);
     clearTimeout(offsetTimerRef.current);
-    if (!hasLoadedLyrics) return;
+    offsetTimerRef.current = null;
+    if (!hasLoadedLyrics) {
+      pendingOffsetSaveRef.current = null;
+      return;
+    }
+    pendingOffsetSaveRef.current = { trackId: targetTrackId, offsetMs: clamped };
     offsetTimerRef.current = setTimeout(async () => {
-      setOffsetSaving(true);
+      offsetTimerRef.current = null;
+      const toSave = pendingOffsetSaveRef.current;
+      pendingOffsetSaveRef.current = null;
+      if (!toSave) return;
+      if (mountedRef.current && currentTrackIdRef.current === toSave.trackId) setOffsetSaving(true);
       try {
-        await api.lyricsSetOffset(track.id, clamped);
+        await api.lyricsSetOffset(toSave.trackId, toSave.offsetMs);
       } catch {
-        setOffsetError('Could not save timing offset.');
+        if (mountedRef.current && currentTrackIdRef.current === toSave.trackId) {
+          setOffsetError('Could not save timing offset.');
+        }
       } finally {
-        setOffsetSaving(false);
+        if (mountedRef.current && currentTrackIdRef.current === toSave.trackId) setOffsetSaving(false);
       }
     }, 350);
   };
@@ -194,28 +238,37 @@ export function LyricsToolsPopover({
   const handleSelectCandidate = async (cand) => {
     const key = `${cand.providerId}:${cand.id}`;
     if (selectingKey) return;
+    const targetTrackId = track.id;
     setSelectingKey(key);
     setSearchError(null);
     try {
-      await api.lyricsSelectMatch(track.id, cand.providerId, cand.id);
-      onClose();
+      await api.lyricsSelectMatch(targetTrackId, cand.providerId, cand.id);
+      if (mountedRef.current && currentTrackIdRef.current === targetTrackId) onClose();
     } catch {
-      setSearchError(`Could not load lyrics from ${cand.sourceName || cand.providerId}.`);
+      if (mountedRef.current && currentTrackIdRef.current === targetTrackId) {
+        setSearchError(`Could not load lyrics from ${cand.sourceName || cand.providerId}.`);
+      }
     } finally {
-      setSelectingKey(null);
+      if (mountedRef.current && currentTrackIdRef.current === targetTrackId) setSelectingKey(null);
     }
   };
 
   const handleResetOverride = async () => {
     if (resetting) return;
+    const targetTrackId = track.id;
+    clearTimeout(offsetTimerRef.current);
+    offsetTimerRef.current = null;
+    pendingOffsetSaveRef.current = null;
     setResetting(true);
     try {
-      await api.lyricsResetOverride(track.id);
-      onClose();
+      await api.lyricsResetOverride(targetTrackId);
+      if (mountedRef.current && currentTrackIdRef.current === targetTrackId) onClose();
     } catch {
-      setOffsetError('Could not reset lyrics.');
+      if (mountedRef.current && currentTrackIdRef.current === targetTrackId) {
+        setOffsetError('Could not reset lyrics.');
+      }
     } finally {
-      setResetting(false);
+      if (mountedRef.current && currentTrackIdRef.current === targetTrackId) setResetting(false);
     }
   };
 
@@ -238,17 +291,25 @@ export function LyricsToolsPopover({
   const handleImportSubmit = async (e) => {
     e.preventDefault();
     if (importing || !importText.trim()) return;
+    const targetTrackId = track.id;
+    clearTimeout(offsetTimerRef.current);
+    offsetTimerRef.current = null;
+    pendingOffsetSaveRef.current = null;
     setImporting(true);
     setImportError(null);
     try {
-      await api.lyricsImport(track.id, importText, offsetMs);
-      setImportText('');
-      setImportFileName('');
-      onClose();
+      await api.lyricsImport(targetTrackId, importText, 0);
+      if (mountedRef.current && currentTrackIdRef.current === targetTrackId) {
+        setImportText('');
+        setImportFileName('');
+        onClose();
+      }
     } catch (err) {
-      setImportError(err?.message || 'Could not import lyrics.');
+      if (mountedRef.current && currentTrackIdRef.current === targetTrackId) {
+        setImportError(err?.message || 'Could not import lyrics.');
+      }
     } finally {
-      setImporting(false);
+      if (mountedRef.current && currentTrackIdRef.current === targetTrackId) setImporting(false);
     }
   };
 

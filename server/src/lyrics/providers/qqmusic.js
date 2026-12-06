@@ -3,6 +3,7 @@ import { fetchJsonSafe } from '../limits.js';
 import { filterSyncedLrc } from '../lrc.js';
 import { parseQrc } from '../qrc.js';
 import { matchCandidate, prepareTrackMeta } from '../trackmatch.js';
+import { decodeXmlEntities } from '../ttml.js';
 
 const HEADERS = {
   'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) QQMusic',
@@ -90,7 +91,7 @@ async function fetchQqLyricsByMid(songMid, durationMs, opts = {}) {
     } catch {}
   }
   if (lrcStr.trim()) {
-    const lrc = filterSyncedLrc(lrcStr);
+    const lrc = filterSyncedLrc(decodeXmlEntities(lrcStr));
     if (lrc) {
       const out = { synced: true, type: lrc.enhancedLyrics ? 'syllable' : 'line', lyrics: lrc.lyrics, source: 'qqmusic' };
       if (lrc.enhancedLyrics) out.enhancedLyrics = lrc.enhancedLyrics;

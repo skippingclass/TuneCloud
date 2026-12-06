@@ -16,6 +16,7 @@ export function SleepTimer({ compact = false, className = '' }) {
   const [minutes, setMinutes] = useState('');
   const [now, setNow] = useState(Date.now());
   const [position, setPosition] = useState({ right: 16, bottom: 112 });
+  const [portalTarget, setPortalTarget] = useState(() => (typeof document !== 'undefined' ? document.fullscreenElement || document.body : null));
   const descriptionId = useId();
   const trigger = useRef(null);
   const dialog = useDialog(open, () => setOpen(false));
@@ -40,8 +41,17 @@ export function SleepTimer({ compact = false, className = '' }) {
   }, []);
   useEffect(() => {
     if (!open) return;
+    const syncPortal = () => {
+      setPortalTarget(document.fullscreenElement || document.body);
+      placePanel();
+    };
+    syncPortal();
     window.addEventListener('resize', placePanel);
-    return () => window.removeEventListener('resize', placePanel);
+    document.addEventListener('fullscreenchange', syncPortal);
+    return () => {
+      window.removeEventListener('resize', placePanel);
+      document.removeEventListener('fullscreenchange', syncPortal);
+    };
   }, [open, placePanel]);
   const toggle = () => {
     placePanel();
@@ -83,6 +93,6 @@ export function SleepTimer({ compact = false, className = '' }) {
         {active && <button type="button" className="sleep-cancel" onClick={() => start(null)}>Turn off timer</button>}
         <p className="sleep-footnote">Your queue stays right where you left it.</p>
       </div>
-    </>, document.fullscreenElement || document.body)}
+    </>, portalTarget || document.body)}
   </>;
 }

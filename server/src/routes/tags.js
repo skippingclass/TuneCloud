@@ -93,7 +93,16 @@ export default async function tagRoutes(fastify) {
     }
     if (!Object.keys(updates).length) return { success: true };
     try {
-      return await withTrackLock(`track:${trackId}`, async () => {
+      // Resolve canonical path before acquiring lock so tag edits share the exact same lock namespace as POST /api/scan/file.
+      const preRows = (await query('SELECT file_path FROM tracks WHERE id = $1', [trackId])).rows;
+      if (!preRows.length) return reply.status(404).send({ error: 'Track not found' });
+      let lockPath;
+      try {
+        lockPath = await fs.realpath(preRows[0].file_path);
+      } catch {
+        lockPath = preRows[0].file_path;
+      }
+      return await withTrackLock(`path:${lockPath}`, async () => {
         const client = await getClient();
         let staged, backup, filePath, replaced = false, committed = false;
         try {
@@ -120,7 +129,7 @@ export default async function tagRoutes(fastify) {
           if (updates.artist !== undefined) artistId = await ensureArtist(client, updates.artist);
           const fields = [], params = [];
           const add = (name, value) => { params.push(value); fields.push(`${name} = $${params.length}`); };
-          if (updates.title !== undefined) add('title', updates.title || path.basename(filePath, path.extname(filePath)));
+          if (updates.title !== undefined) add('title', updates.title.trim() || path.basename(filePath, path.extname(filePath)));
           if (updates.genre !== undefined) add('genre', updates.genre || null);
           if (updates.genres !== undefined) add('genre', updates.genres.join(', ') || null);
           if (updates.discNumber !== undefined) add('disc_number', updates.discNumber || 1);
@@ -168,7 +177,10 @@ export default async function tagRoutes(fastify) {
           );
           const { rows: updated } = await client.query('SELECT album_id FROM tracks WHERE id = $1', [trackId]);
           await refreshAlbumsMetadata(client, new Set([rows[0].album_id, updated[0]?.album_id]), { transactionActive: true });
-          await client.query('DELETE FROM track_lyrics WHERE track_id = $1', [trackId]);
+          const lyricsIdentityChanged = updates.title !== undefined || updates.artist !== undefined || updates.album !== undefined;
+          if (lyricsIdentityChanged) {
+            await client.query('DELETE FROM track_lyrics WHERE track_id = $1 AND NOT manual_override', [trackId]);
+          }
           await client.query('COMMIT');
           committed = true;
           // Refresh art after releasing DB row locks; an artwork failure must never

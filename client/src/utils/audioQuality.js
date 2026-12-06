@@ -113,15 +113,16 @@ export function saveAudioQuality(next) {
   return normalized;
 }
 
-let cachedAutoFormat = null;
+const cachedAutoFormats = new Map();
 
 export function detectBrowserAudioFormat(supportedFormats = ['opus', 'aac', 'mp3'], probeAudio = null) {
   const allowed = Array.isArray(supportedFormats) && supportedFormats.length > 0
     ? supportedFormats
     : ['opus', 'aac', 'mp3'];
+  const cacheKey = allowed.join(',');
 
-  if (!probeAudio && cachedAutoFormat && allowed.includes(cachedAutoFormat)) {
-    return cachedAutoFormat;
+  if (!probeAudio && cachedAutoFormats.has(cacheKey)) {
+    return cachedAutoFormats.get(cacheKey);
   }
 
   let audio = probeAudio;
@@ -149,7 +150,7 @@ export function detectBrowserAudioFormat(supportedFormats = ['opus', 'aac', 'mp3
     detected = allowed.includes('opus') ? 'opus' : allowed[0];
   }
 
-  if (!probeAudio) cachedAutoFormat = detected;
+  if (!probeAudio) cachedAutoFormats.set(cacheKey, detected);
   return detected;
 }
 

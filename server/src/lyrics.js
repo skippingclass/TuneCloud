@@ -2,7 +2,9 @@ import fs from 'fs';
 import path from 'path';
 import * as mm from 'music-metadata';
 import { isWithinRoot } from './paths.js';
+import { filterSyncedLrc, parseImportedLyrics } from './lyrics/lrc.js';
 import { parseTtml } from './lyrics/ttml.js';
+import { matchCandidate, prepareTrackMeta } from './lyrics/trackmatch.js';
 
 const USER_AGENT = 'TuneCloud/1.0 (https://github.com/skippingclass/TuneCloud)';
 const FETCH_TIMEOUT_MS = 4000;
@@ -125,17 +127,34 @@ function buildLocalLyricCandidates(trackPath, cleanTitle) {
   return { dir, candidateNames };
 }
 
-function formatLocalLyrics(rawContent, filename = '') {
+function formatLocalLyrics(rawContent, filename = '', durationMs = 0) {
   const content = String(rawContent || '').replace(/^\uFEFF/, '').trim();
   if (!content) return null;
   if (filename.toLowerCase().endsWith('.ttml') || /<(?:[\w-]+:)?tt\b/i.test(content)) {
-    const ttml = parseTtml(content);
+    const ttml = parseTtml(content, durationMs);
     if (ttml) return { ...ttml, source: 'local' };
   }
-  const synced = content.includes('[') && /\d{2}:\d{2}/.test(content);
+  const lrc = filterSyncedLrc(content);
+  if (lrc) {
+    if (lrc.enhancedLyrics) {
+      return {
+        synced: true,
+        type: 'syllable',
+        lyrics: lrc.lyrics,
+        enhancedLyrics: lrc.enhancedLyrics,
+        source: 'local',
+      };
+    }
+    return {
+      synced: true,
+      type: 'line',
+      lyrics: content,
+      source: 'local',
+    };
+  }
   return {
-    synced,
-    type: synced ? 'line' : 'plain',
+    synced: false,
+    type: 'plain',
     lyrics: content,
     source: 'local',
   };
@@ -144,7 +163,7 @@ function formatLocalLyrics(rawContent, filename = '') {
 /**
  * Try reading local .lrc or .txt files near the audio file (synchronous version kept for unit tests)
  */
-export function readLocalLyrics(trackPath, cleanTitle) {
+export function readLocalLyrics(trackPath, cleanTitle, { durationMs = 0 } = {}) {
   const built = buildLocalLyricCandidates(trackPath, cleanTitle);
   if (!built) return null;
   const { dir, candidateNames } = built;
@@ -172,7 +191,7 @@ export function readLocalLyrics(trackPath, cleanTitle) {
       const stat = fs.statSync(realCandidate);
       if (!stat.isFile() || stat.size > MAX_LYRICS_FILE_SIZE) continue;
 
-      const parsed = formatLocalLyrics(fs.readFileSync(realCandidate, 'utf8'), name);
+      const parsed = formatLocalLyrics(fs.readFileSync(realCandidate, 'utf8'), name, durationMs);
       if (parsed) return parsed;
     } catch {}
   }
@@ -182,7 +201,7 @@ export function readLocalLyrics(trackPath, cleanTitle) {
 /**
  * Non-blocking async version of readLocalLyrics for HTTP route handlers
  */
-export async function readLocalLyricsAsync(trackPath, cleanTitle) {
+export async function readLocalLyricsAsync(trackPath, cleanTitle, { durationMs = 0 } = {}) {
   const built = buildLocalLyricCandidates(trackPath, cleanTitle);
   if (!built) return null;
   const { dir, candidateNames } = built;
@@ -208,7 +227,7 @@ export async function readLocalLyricsAsync(trackPath, cleanTitle) {
       const stat = await fs.promises.stat(realCandidate);
       if (!stat.isFile() || stat.size > MAX_LYRICS_FILE_SIZE) continue;
 
-      const parsed = formatLocalLyrics(await fs.promises.readFile(realCandidate, 'utf8'), name);
+      const parsed = formatLocalLyrics(await fs.promises.readFile(realCandidate, 'utf8'), name, durationMs);
       if (parsed) return parsed;
     } catch {}
   }
@@ -218,12 +237,21 @@ export async function readLocalLyricsAsync(trackPath, cleanTitle) {
 /**
  * Try reading embedded lyrics from ID3/Vorbis tags inside the audio file
  */
-export async function readEmbeddedLyrics(trackPath) {
+export async function readEmbeddedLyrics(trackPath, { durationMs = 0 } = {}) {
   if (!trackPath) return null;
   try {
-    const st = await fs.promises.stat(trackPath);
+    let realTarget = trackPath;
+    if (process.env.MUSIC_DIR) {
+      const [realMusicDir, realFile] = await Promise.all([
+        fs.promises.realpath(process.env.MUSIC_DIR),
+        fs.promises.realpath(trackPath),
+      ]);
+      if (!isWithinDirectory(realMusicDir, realFile)) return null;
+      realTarget = realFile;
+    }
+    const st = await fs.promises.stat(realTarget);
     if (!st.isFile()) return null;
-    const metadata = await mm.parseFile(trackPath, { skipCovers: true });
+    const metadata = await mm.parseFile(realTarget, { skipCovers: true });
     let text = null;
 
     // 1. common.lyrics
@@ -232,10 +260,15 @@ export async function readEmbeddedLyrics(trackPath) {
         const entries = metadata.common.lyrics;
         const timed = entries.find(entry => entry && Array.isArray(entry.syncText) && entry.syncText.length && entry.timeStampFormat === 2);
         if (timed) {
-          text = timed.syncText.map(line => {
-            const ms = Math.max(0, line.timestamp);
-            return `[${String(Math.floor(ms / 60000)).padStart(2, '0')}:${(ms % 60000 / 1000).toFixed(3).padStart(6, '0')}]${line.text}`;
-          }).join('\n');
+          text = timed.syncText
+            .filter(line => line && Number.isFinite(Number(line.timestamp)))
+            .map(line => {
+              const totalMs = Math.round(Math.max(0, Number(line.timestamp)));
+              const mins = Math.floor(totalMs / 60000);
+              const secs = Math.floor((totalMs % 60000) / 1000);
+              const frac = totalMs % 1000;
+              return `[${String(mins).padStart(2, '0')}:${String(secs).padStart(2, '0')}.${String(frac).padStart(3, '0')}]${line.text || ''}`;
+            }).join('\n');
         } else {
           text = entries.map(entry => typeof entry === 'string' ? entry : entry?.text || '').filter(Boolean).join('\n');
         }
@@ -267,10 +300,11 @@ export async function readEmbeddedLyrics(trackPath) {
 
     if (text && text.trim()) {
       const clean = text.trim();
-      const synced = clean.includes('[') && /\d{2}:\d{2}/.test(clean);
+      const parsed = parseImportedLyrics(clean, { source: 'embedded', durationMs });
+      if (parsed) return parsed;
       return {
-        synced,
-        type: synced ? 'line' : 'plain',
+        synced: false,
+        type: 'plain',
         lyrics: clean,
         source: 'embedded',
       };
@@ -279,11 +313,13 @@ export async function readEmbeddedLyrics(trackPath) {
   return null;
 }
 
-async function fetchJsonSafe(url) {
+async function fetchJsonSafe(url, { timeoutMs = FETCH_TIMEOUT_MS, fetchImpl = globalThis.fetch, deadline = 0 } = {}) {
+  const remaining = deadline > 0 ? Math.min(timeoutMs, deadline - Date.now()) : timeoutMs;
+  if (remaining <= 0) return null;
   const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), FETCH_TIMEOUT_MS);
+  const timer = setTimeout(() => controller.abort(), remaining);
   try {
-    const res = await fetch(url, {
+    const res = await fetchImpl(url, {
       signal: controller.signal,
       headers: {
         'User-Agent': USER_AGENT,
@@ -318,12 +354,21 @@ async function fetchJsonSafe(url) {
   }
 }
 
-function scoreSearchMatch(cand, targetDuration) {
+function scoreSearchMatch(cand, target) {
   if (!cand || (!cand.syncedLyrics && !cand.plainLyrics)) return -1;
+  const candTitle = String(cand.trackName || cand.name || '').trim();
+  const candArtist = String(cand.artistName || '').trim();
+  const candDurMs = Number(cand.duration || 0) > 0 ? Math.round(Number(cand.duration) * 1000) : 0;
+
+  if (target && !matchCandidate(target, candTitle, candArtist, candDurMs, 15000)) {
+    return -1;
+  }
+
   let score = 0;
   if (cand.syncedLyrics) score += 50;
   if (cand.plainLyrics) score += 20;
 
+  const targetDuration = target?.duration || 0;
   if (targetDuration && cand.duration) {
     const diff = Math.abs(cand.duration - targetDuration);
     if (diff <= 2) score += 35;
@@ -359,10 +404,18 @@ function candidateToResult(cand) {
  * Fetch lyrics from LRCLIB using exact match first, followed by multi-tiered search fallback
  * with plasma-lrc cleaning heuristics.
  */
-export async function fetchLrclibLyrics({ title, artist, album, duration }) {
+export async function fetchLrclibLyrics({ title, artist, album, duration }, opts = {}) {
   const rawTitle = tidy(title);
   const rawArtist = tidy(artist);
   if (!rawTitle) return null;
+
+  const totalTimeout = Math.max(1000, Number(opts.timeoutMs) || FETCH_TIMEOUT_MS);
+  const fetchOpts = {
+    timeoutMs: totalTimeout,
+    fetchImpl: opts.fetchImpl || globalThis.fetch,
+    deadline: Date.now() + Math.max(totalTimeout, 6000),
+  };
+  const target = prepareTrackMeta({ title: rawTitle, artist: rawArtist, album, duration });
 
   const splitted = splitTrackArtistAndTitle(rawArtist, rawTitle);
   const baseTitle = splitted.title;
@@ -385,11 +438,12 @@ export async function fetchLrclibLyrics({ title, artist, album, duration }) {
   }
 
   for (const { t, a } of getParams) {
+    if (Date.now() >= fetchOpts.deadline) break;
     let url = `https://lrclib.net/api/get?track_name=${encodeURIComponent(t)}&artist_name=${encodeURIComponent(a)}`;
     if (duration && duration > 0) {
       url += `&duration=${Math.round(duration)}`;
     }
-    const data = await fetchJsonSafe(url);
+    const data = await fetchJsonSafe(url, fetchOpts);
     if (data) {
       const res = candidateToResult(data);
       if (res) return res;
@@ -428,10 +482,11 @@ export async function fetchLrclibLyrics({ title, artist, album, duration }) {
   let bestScore = -1;
 
   for (const queryStr of searchQueries) {
-    const list = await fetchJsonSafe(`https://lrclib.net/api/search?${queryStr}`);
+    if (Date.now() >= fetchOpts.deadline) break;
+    const list = await fetchJsonSafe(`https://lrclib.net/api/search?${queryStr}`, fetchOpts);
     if (Array.isArray(list) && list.length > 0) {
       for (const item of list) {
-        const score = scoreSearchMatch(item, duration);
+        const score = scoreSearchMatch(item, target);
         if (score > bestScore) {
           bestScore = score;
           bestCandidate = item;
@@ -454,7 +509,7 @@ export async function fetchLrclibLyrics({ title, artist, album, duration }) {
   return null;
 }
 
-export async function searchLrclibCandidates({ title, artist }) {
+export async function searchLrclibCandidates({ title, artist }, opts = {}) {
   const rawTitle = tidy(title);
   const rawArtist = tidy(artist);
   if (!rawTitle) return [];
@@ -465,7 +520,7 @@ export async function searchLrclibCandidates({ title, artist }) {
   const q = `${cleanedTitle} ${primaryArtist}`.trim();
   if (!q) return [];
 
-  const list = await fetchJsonSafe(`https://lrclib.net/api/search?q=${encodeURIComponent(q)}`);
+  const list = await fetchJsonSafe(`https://lrclib.net/api/search?q=${encodeURIComponent(q)}`, opts);
   if (!Array.isArray(list)) return [];
   const out = [];
   for (const item of list.slice(0, 10)) {
@@ -485,10 +540,10 @@ export async function searchLrclibCandidates({ title, artist }) {
   return out;
 }
 
-export async function fetchLrclibCandidate(candidateId) {
+export async function fetchLrclibCandidate(candidateId, _meta, opts = {}) {
   const id = String(candidateId || '').trim();
   if (!/^\d+$/.test(id)) return null;
-  const data = await fetchJsonSafe(`https://lrclib.net/api/get/${encodeURIComponent(id)}`);
+  const data = await fetchJsonSafe(`https://lrclib.net/api/get/${encodeURIComponent(id)}`, opts);
   if (!data) return null;
   return candidateToResult(data);
 }

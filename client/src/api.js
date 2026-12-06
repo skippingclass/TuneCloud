@@ -3,9 +3,14 @@ const BASE = '/api';
 export const AUTH_EXPIRED_EVENT = 'tunecloud:auth-expired';
 
 const authExpiredListeners = new Set();
+const authChangedListeners = new Set();
 const trackUpdatedListeners = new Set();
 const lyricsSettingsListeners = new Set();
 const trackLyricsListeners = new Set();
+export function onAuthChanged(listener) {
+  authChangedListeners.add(listener);
+  return () => authChangedListeners.delete(listener);
+}
 export function onTrackUpdated(listener) {
   trackUpdatedListeners.add(listener);
   return () => trackUpdatedListeners.delete(listener);
@@ -49,6 +54,7 @@ function readStoredToken() {
 let token = readStoredToken();
 
 export function setAuthToken(t) {
+  const prev = token;
   token = t || null;
   try {
     if (typeof localStorage !== 'undefined') {
@@ -56,6 +62,11 @@ export function setAuthToken(t) {
       else localStorage.removeItem('tunecloud-token');
     }
   } catch {}
+  if (prev !== token) {
+    authChangedListeners.forEach((fn) => {
+      try { fn(token); } catch {}
+    });
+  }
 }
 
 export function getAuthToken() {
@@ -85,6 +96,18 @@ function emitAuthExpired(detail) {
       window.dispatchEvent(new CustomEvent(AUTH_EXPIRED_EVENT, { detail }));
     } catch {}
   }
+}
+
+function toQueryString(params) {
+  const searchParams = new URLSearchParams();
+  if (params && typeof params === 'object') {
+    Object.entries(params).forEach(([k, v]) => {
+      if (v !== undefined && v !== null && v !== '') {
+        searchParams.set(k, String(v));
+      }
+    });
+  }
+  return searchParams.toString();
 }
 
 async function fetchJson(url, opts = {}) {
@@ -119,58 +142,56 @@ async function fetchJson(url, opts = {}) {
 
     throw new ApiError(msg, res.status, data);
   }
-  return res.json().catch(() => ({}));
+  if (res.status === 204 || res.status === 205) return {};
+  const contentLength = res.headers?.get?.('content-length');
+  if (contentLength === '0') return {};
+  if (typeof res.text === 'function') {
+    const text = await res.text();
+    if (!text || !text.trim()) return {};
+    try {
+      return JSON.parse(text);
+    } catch {
+      throw new ApiError(`Invalid JSON response from ${url}`, res.status, null);
+    }
+  }
+  try {
+    return await res.json();
+  } catch {
+    throw new ApiError(`Invalid JSON response from ${url}`, res.status, null);
+  }
 }
 
 export const api = {
   browse: (dir, opts) => fetchJson(`/browse/dirs?dir=${encodeURIComponent(dir || '')}`, opts),
   tree: (opts) => fetchJson('/browse/tree', opts),
   tracks: (params = {}, opts = {}) => {
-    const searchParams = new URLSearchParams();
-    if (params && typeof params === 'object') {
-      Object.entries(params).forEach(([k, v]) => {
-        if (v !== undefined && v !== null && v !== '') {
-          searchParams.set(k, String(v));
-        }
-      });
-    }
-    const qs = searchParams.toString();
+    const qs = toQueryString(params);
     return fetchJson(`/tracks${qs ? `?${qs}` : ''}`, opts);
   },
   track: (id, opts) => fetchJson(`/tracks/${id}`, opts),
   albums: (params = {}, opts = {}) => {
-    const searchParams = new URLSearchParams();
     let fetchOpts = opts;
+    let qs = '';
     if (params && typeof params === 'object') {
       if ('signal' in params || 'headers' in params) {
         fetchOpts = params;
       } else {
-        Object.entries(params).forEach(([k, v]) => {
-          if (v !== undefined && v !== null && v !== '') {
-            searchParams.set(k, String(v));
-          }
-        });
+        qs = toQueryString(params);
       }
     }
-    const qs = searchParams.toString();
     return fetchJson(`/albums${qs ? `?${qs}` : ''}`, fetchOpts);
   },
   album: (id, opts) => fetchJson(`/albums/${id}`, opts),
   artists: (params = {}, opts = {}) => {
-    const searchParams = new URLSearchParams();
     let fetchOpts = opts;
+    let qs = '';
     if (params && typeof params === 'object') {
       if ('signal' in params || 'headers' in params) {
         fetchOpts = params;
       } else {
-        Object.entries(params).forEach(([k, v]) => {
-          if (v !== undefined && v !== null && v !== '') {
-            searchParams.set(k, String(v));
-          }
-        });
+        qs = toQueryString(params);
       }
     }
-    const qs = searchParams.toString();
     return fetchJson(`/artists${qs ? `?${qs}` : ''}`, fetchOpts);
   },
   artist: (id, opts) => fetchJson(`/artists/${id}`, opts),
@@ -222,20 +243,15 @@ export const api = {
   adminDeleteUser: (id) =>
     fetchJson(`/auth/users/${id}`, { method: 'DELETE' }),
   favorites: (params = {}, opts = {}) => {
-    const searchParams = new URLSearchParams();
     let fetchOpts = opts;
+    let qs = '';
     if (params && typeof params === 'object') {
       if ('signal' in params || 'headers' in params) {
         fetchOpts = params;
       } else {
-        Object.entries(params).forEach(([k, v]) => {
-          if (v !== undefined && v !== null && v !== '') {
-            searchParams.set(k, String(v));
-          }
-        });
+        qs = toQueryString(params);
       }
     }
-    const qs = searchParams.toString();
     return fetchJson(`/favorites${qs ? `?${qs}` : ''}`, fetchOpts);
   },
   favoriteIds: (opts) => fetchJson('/favorites/ids', opts),
@@ -243,9 +259,12 @@ export const api = {
   toggleFavoriteAlbum: (id) => fetchJson(`/favorites/album/${id}`, { method: 'POST' }),
   toggleFavoriteArtist: (id) => fetchJson(`/favorites/artist/${id}`, { method: 'POST' }),
   genres: (opts) => fetchJson('/genres', opts),
-  history: (params = {}, opts) => fetchJson(`/history?${new URLSearchParams(params)}`, opts),
+  history: (params = {}, opts) => {
+    const qs = toQueryString(params);
+    return fetchJson(`/history${qs ? `?${qs}` : ''}`, opts);
+  },
   scrobble: (id, eventId) => fetchJson(`/scrobble/${id}`, { method: 'POST', body: JSON.stringify({ eventId }) }),
-  lastfm: () => fetchJson('/lastfm'),
+  lastfm: (opts) => fetchJson('/lastfm', opts),
   lastfmSaveCredentials: (data) => fetchJson('/lastfm/credentials', { method: 'PUT', body: JSON.stringify(data) }),
   lastfmDeleteCredentials: () => fetchJson('/lastfm/credentials', { method: 'DELETE' }),
   lastfmConnect: () => fetchJson('/lastfm/connect', { method: 'POST' }),
@@ -254,15 +273,21 @@ export const api = {
   lastfmSettings: (data) => fetchJson('/lastfm/settings', { method: 'PATCH', body: JSON.stringify(data) }),
   lastfmNowPlaying: (data) => fetchJson('/lastfm/now-playing', { method: 'POST', body: JSON.stringify(data) }),
   lastfmScrobble: (data) => fetchJson('/lastfm/scrobble', { method: 'POST', body: JSON.stringify(data) }),
-  lastfmQueue: (offset = 0) => fetchJson(`/lastfm/queue?offset=${offset}`),
+  lastfmQueue: (offset = 0, opts) => fetchJson(`/lastfm/queue?offset=${encodeURIComponent(offset)}`, opts),
   lastfmRetry: () => fetchJson('/lastfm/retry', { method: 'POST' }),
-  lastfmRules: () => fetchJson('/lastfm/rules'),
-  lastfmTrack: (id) => fetchJson(`/lastfm/tracks/${id}`),
+  lastfmRules: (opts) => fetchJson('/lastfm/rules', opts),
+  lastfmTrack: (id, opts) => fetchJson(`/lastfm/tracks/${id}`, opts),
   lastfmSaveTrack: (id, data) => fetchJson(`/lastfm/tracks/${id}`, { method: 'PUT', body: JSON.stringify(data) }),
   lastfmResetTrack: (id) => fetchJson(`/lastfm/tracks/${id}`, { method: 'DELETE' }),
   lastfmBlockArtist: (id, blocked) => fetchJson(`/lastfm/artists/${id}`, { method: 'PUT', body: JSON.stringify({ blocked }) }),
-  lyrics: (params, opts) => fetchJson(`/lyrics?${new URLSearchParams(params)}`, opts),
-  lyricsCandidates: (params, opts) => fetchJson(`/lyrics/candidates?${new URLSearchParams(params)}`, opts),
+  lyrics: (params, opts) => {
+    const qs = toQueryString(params);
+    return fetchJson(`/lyrics${qs ? `?${qs}` : ''}`, opts);
+  },
+  lyricsCandidates: (params, opts) => {
+    const qs = toQueryString(params);
+    return fetchJson(`/lyrics/candidates${qs ? `?${qs}` : ''}`, opts);
+  },
   lyricsSelectMatch: async (trackId, providerId, candidateId) => {
     const res = await fetchJson('/lyrics/select', {
       method: 'POST',

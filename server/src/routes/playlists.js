@@ -1,5 +1,6 @@
 import { query, transaction } from '../db.js';
 import { requireAuth } from '../auth.js';
+import { parseIntParam } from '../paths.js';
 
 import { badRequest, ids, checkTracks, lockPlaylist, appendTracks } from '../services/playlists.js';
 
@@ -146,17 +147,6 @@ export default async function playlistRoutes(fastify) {
       return reply.status(400).send({ error: 'Invalid playlist ID' });
     }
 
-    const userId = req.user.id;
-    const isAdmin = Boolean(req.user.is_admin);
-
-    const check = await query(
-      'SELECT id, owner_id FROM playlists WHERE id = $1 AND (owner_id = $2 OR $3 = true)',
-      [playlistId, userId, isAdmin]
-    );
-    if (check.rows.length === 0) {
-      return reply.status(403).send({ error: 'Not permitted or playlist not found' });
-    }
-
     const { name, comment, is_public } = req.body || {};
     const updates = [];
     const params = [playlistId];
@@ -184,12 +174,14 @@ export default async function playlistRoutes(fastify) {
 
     updates.push('updated_at = NOW()');
 
-    const { rows } = await query(
-      `UPDATE playlists SET ${updates.join(', ')} WHERE id = $1 RETURNING id, name, comment, is_public, updated_at`,
-      params
-    );
-
-    return rows[0];
+    return transaction(async (client) => {
+      await lockPlaylist(client, playlistId, req.user);
+      const { rows } = await client.query(
+        `UPDATE playlists SET ${updates.join(', ')} WHERE id = $1 RETURNING id, name, comment, is_public, updated_at`,
+        params
+      );
+      return rows[0];
+    });
   });
 
   // DELETE /api/playlists/:id — delete playlist
@@ -235,9 +227,9 @@ export default async function playlistRoutes(fastify) {
 
   // DELETE /api/playlists/:id/tracks/:playlistTrackId — remove specific track entry from playlist
   fastify.delete('/api/playlists/:id/tracks/:playlistTrackId', { preHandler: requireAuth }, async (req, reply) => {
-    const playlistId = parseInt(req.params.id, 10);
-    const playlistTrackId = parseInt(req.params.playlistTrackId, 10);
-    if (!playlistId || !playlistTrackId || isNaN(playlistId) || isNaN(playlistTrackId)) {
+    const playlistId = parseIntParam(req.params.id, { allowZero: false });
+    const playlistTrackId = parseIntParam(req.params.playlistTrackId, { allowZero: false });
+    if (playlistId === null || playlistTrackId === null) {
       return reply.status(400).send({ error: 'Invalid parameters' });
     }
 

@@ -64,6 +64,8 @@ export async function buildApp() {
     }
   });
 
+  const SPA_CSP = "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' https://fonts.gstatic.com; img-src 'self' data: blob: https:; media-src 'self' blob:; connect-src 'self'; object-src 'none'; base-uri 'self'; frame-ancestors 'none'";
+
   await app.register(helmet, {
     contentSecurityPolicy: {
       directives: {
@@ -74,6 +76,13 @@ export async function buildApp() {
       },
     },
     crossOriginResourcePolicy: { policy: 'cross-origin' },
+  });
+
+  app.addHook('onSend', async (req, reply, payload) => {
+    if (!req.url.startsWith('/api/') && !req.url.startsWith('/rest/') && req.url !== '/metrics') {
+      reply.header('Content-Security-Policy', SPA_CSP);
+    }
+    return payload;
   });
 
   const corsOrigin = process.env.CORS_ORIGIN
@@ -93,7 +102,6 @@ export async function buildApp() {
         req.url === '/metrics' ||
         req.url === '/api/health' ||
         req.url.startsWith('/rest/') ||
-        req.url.startsWith('/api/cover/') ||
         req.url.startsWith('/api/stream/')
       );
     },

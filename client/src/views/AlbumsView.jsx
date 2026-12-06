@@ -82,6 +82,9 @@ export function AlbumsView({ onAlbumClick, onArtistClick }) {
       offset,
       sort: sortBy,
     };
+    if (sortBy === 'duration' || sortBy === 'play_count' || sortBy === 'created_at') {
+      params.order = 'desc';
+    }
     if (debouncedSearch) params.q = debouncedSearch;
     if (selectedGenre !== 'all') params.genre = selectedGenre;
     if (selectedYear !== 'all') params.year = selectedYear;
@@ -142,6 +145,12 @@ export function AlbumsView({ onAlbumClick, onArtistClick }) {
 
   const totalPages = Math.ceil(total / DEFAULT_ALBUMS_PAGE_SIZE) || 1;
 
+  useEffect(() => {
+    if (!loading && page > totalPages) {
+      setPage(totalPages);
+    }
+  }, [loading, page, totalPages, setPage]);
+
   // Generate a list of recent years for dropdown filter
   const recentYears = useMemo(() => {
     const currentYear = new Date().getFullYear();
@@ -189,7 +198,7 @@ export function AlbumsView({ onAlbumClick, onArtistClick }) {
 
             {/* Year selector */}
             <div className="flex items-center gap-1.5 text-xs">
-              <Select label="Filter by year" value={selectedYear} options={[{ value: 'all', label: 'All Years' }, ...recentYears.slice(0, 40).map(y => ({ value: String(y), label: String(y) }))]}
+              <Select label="Filter by year" value={selectedYear} options={[{ value: 'all', label: 'All Years' }, ...recentYears.map(y => ({ value: String(y), label: String(y) }))]}
                 onChange={value => { setSelectedYear(value); setPage(1); }} />
             </div>
 

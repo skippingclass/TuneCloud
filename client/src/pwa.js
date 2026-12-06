@@ -3,6 +3,7 @@ export function createPwaController(win, nav) {
   let prompt = null;
   let registration = null;
   let started = false;
+  let registerWorkerEnabled = false;
   const listeners = new Set();
   const mode = win.matchMedia?.('(display-mode: standalone)');
   let state = {
@@ -24,7 +25,23 @@ export function createPwaController(win, nav) {
   const installed = () => { prompt = null; set({ installed: true, installable: false, installing: false }); };
   const displayMode = () => { if (mode?.matches || nav.standalone) installed(); };
   async function checkUpdate() {
-    if (!registration || state.checking) return;
+    if (state.checking) return;
+    if (!registration) {
+      if (!registerWorkerEnabled || !state.supported) return;
+      set({ checking: true, error: '' });
+      try {
+        await register();
+        if (registration) {
+          await registration.update();
+          ready();
+        }
+      } catch {
+        set({ error: 'Could not check for updates. Check your connection and try again.' });
+      } finally {
+        set({ checking: false });
+      }
+      return;
+    }
     set({ checking: true, error: '' });
     try { await registration.update(); ready(); }
     catch { set({ error: 'Could not check for updates. Check your connection and try again.' }); }
@@ -33,6 +50,7 @@ export function createPwaController(win, nav) {
   async function register() {
     try {
       registration = await nav.serviceWorker.register('/sw.js', { scope: '/', updateViaCache: 'none' });
+      set({ error: '' });
       ready();
       const watchWorker = () => {
         const worker = registration.installing;
@@ -53,6 +71,7 @@ export function createPwaController(win, nav) {
     start({ registerWorker = false } = {}) {
       if (started) return;
       started = true;
+      registerWorkerEnabled = Boolean(registerWorker);
       win.addEventListener('beforeinstallprompt', installPrompt);
       win.addEventListener('appinstalled', installed);
       mode?.addEventListener?.('change', displayMode);

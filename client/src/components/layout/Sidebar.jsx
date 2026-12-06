@@ -26,7 +26,8 @@ export function Sidebar({
   open,
   onClose,
 }) {
-  const { scanning, startScan } = useLibraryScan(onScanComplete);
+  const isAdmin = Boolean(user?.is_admin);
+  const { scanning, startScan } = useLibraryScan(onScanComplete, { enabled: isAdmin });
 
   const mainLinks = [
     { id: 'home', label: 'Home', icon: Home },
@@ -151,22 +152,24 @@ export function Sidebar({
 
         {/* Bottom utility controls */}
         <div className="p-3.5 border-t border-white/[0.06] space-y-2.5 bg-black/20">
-          <button
-            disabled={scanning}
-            onClick={handleRescan}
-            className={`w-full btn-glass text-xs justify-between py-2 px-3 focus:outline-none focus-visible:ring-2 focus-visible:ring-accent/50 ${
-              scanning ? 'opacity-60 cursor-not-allowed' : ''
-            }`}
-          >
-            <span className="flex items-center gap-2">
-              <RefreshCw
-                className={`w-3.5 h-3.5 text-accent ${
-                  scanning ? 'animate-spin' : ''
-                }`}
-              />
-              <span>{scanning ? 'Scanning...' : 'Rescan library'}</span>
-            </span>
-          </button>
+          {isAdmin && (
+            <button
+              disabled={Boolean(scanning)}
+              onClick={handleRescan}
+              className={`w-full btn-glass text-xs justify-between py-2 px-3 focus:outline-none focus-visible:ring-2 focus-visible:ring-accent/50 ${
+                scanning ? 'opacity-60 cursor-not-allowed' : ''
+              }`}
+            >
+              <span className="flex items-center gap-2">
+                <RefreshCw
+                  className={`w-3.5 h-3.5 text-accent ${
+                    scanning ? 'animate-spin' : ''
+                  }`}
+                />
+                <span>{scanning ? 'Scanning...' : 'Rescan library'}</span>
+              </span>
+            </button>
+          )}
 
           <div className="sidebar-nav-list sidebar-nav-list--compact" ref={bottomNavRef}>
             <span

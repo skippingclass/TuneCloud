@@ -8,6 +8,7 @@ import {
   clampBitrateForFormat,
   detectBrowserAudioFormat,
   formatBytesCompact,
+  onAudioQualityChanged,
   readAudioQuality,
   saveAudioQuality,
 } from '../../utils/audioQuality.js';
@@ -47,17 +48,23 @@ export function AudioQualitySettings({ user }) {
     return () => controller.abort();
   }, [user?.is_admin, capabilities?.cacheEnabled]);
 
+  useEffect(() => onAudioQualityChanged((next) => setQuality(next)), []);
+
   const enabled = capabilities?.enabled === true;
   const supportedFormats = Array.isArray(capabilities?.formats) && capabilities.formats.length > 0
     ? capabilities.formats
     : ['opus', 'aac', 'mp3'];
   const autoFormat = detectBrowserAudioFormat(supportedFormats);
-  const activeFormat = quality.format === 'auto' ? autoFormat : quality.format;
+  const activeFormat = quality.format === 'auto' || !supportedFormats.includes(quality.format)
+    ? autoFormat
+    : quality.format;
   const effectiveBitrate = clampBitrateForFormat(quality.bitrate, activeFormat);
 
   const updateQuality = (patch) => {
     const merged = { ...quality, ...patch };
-    const nextResolvedFormat = merged.format === 'auto' ? autoFormat : merged.format;
+    const nextResolvedFormat = merged.format === 'auto' || !supportedFormats.includes(merged.format)
+      ? autoFormat
+      : merged.format;
     merged.bitrate = clampBitrateForFormat(merged.bitrate, nextResolvedFormat);
     const next = saveAudioQuality(merged);
     setQuality(next);

@@ -195,8 +195,10 @@ export function LyricsSourcesSettings({ user }) {
                     e.dataTransfer.dropEffect = 'move';
                     if (dragOverIndex !== index) setDragOverIndex(index);
                   }}
-                  onDragLeave={() => {
-                    if (dragOverIndex === index) setDragOverIndex(null);
+                  onDragLeave={(e) => {
+                    if (!e.currentTarget.contains(e.relatedTarget) && dragOverIndex === index) {
+                      setDragOverIndex(null);
+                    }
                   }}
                   onDrop={(e) => {
                     e.preventDefault();

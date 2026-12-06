@@ -178,6 +178,33 @@ async function resolveLibraryAudioFile(filePath) {
   return { physical, stat };
 }
 
+function mergeReplyHeaders(reply, explicitHeaders) {
+  const merged = {};
+  const seen = new Set();
+  const base = typeof reply?.getHeaders === 'function' ? reply.getHeaders() : null;
+  if (base && typeof base === 'object') {
+    for (const [key, value] of Object.entries(base)) {
+      if (value === undefined) continue;
+      merged[key] = value;
+      seen.add(key.toLowerCase());
+    }
+  }
+  for (const [key, value] of Object.entries(explicitHeaders || {})) {
+    if (value === undefined) continue;
+    const lower = key.toLowerCase();
+    if (seen.has(lower)) {
+      for (const existingKey of Object.keys(merged)) {
+        if (existingKey.toLowerCase() === lower) {
+          delete merged[existingKey];
+        }
+      }
+    }
+    merged[key] = value;
+    seen.add(lower);
+  }
+  return merged;
+}
+
 async function serveValidatedFile(req, reply, filePath, fileSize, format, extraHeaders = {}) {
   const contentType = contentTypeFor(format);
   const range = parseRange(req.headers.range, fileSize);
@@ -190,21 +217,21 @@ async function serveValidatedFile(req, reply, filePath, fileSize, format, extraH
   reply.hijack();
 
   if (range?.invalid) {
-    reply.raw.writeHead(416, { 'Content-Range': `bytes */${fileSize}`, 'Accept-Ranges': 'bytes' });
+    reply.raw.writeHead(416, mergeReplyHeaders(reply, { 'Content-Range': `bytes */${fileSize}`, 'Accept-Ranges': 'bytes' }));
     reply.raw.end();
     return;
   }
 
   if (range) {
     const { start, end } = range;
-    reply.raw.writeHead(206, {
+    reply.raw.writeHead(206, mergeReplyHeaders(reply, {
       'Content-Range': `bytes ${start}-${end}/${fileSize}`,
       'Accept-Ranges': 'bytes',
       'Content-Length': end - start + 1,
       'Content-Type': contentType,
       'Cache-Control': 'private, no-store',
       ...extraHeaders,
-    });
+    }));
     if (isHead) {
       reply.raw.end();
       return;
@@ -213,13 +240,13 @@ async function serveValidatedFile(req, reply, filePath, fileSize, format, extraH
     return;
   }
 
-  reply.raw.writeHead(200, {
+  reply.raw.writeHead(200, mergeReplyHeaders(reply, {
     'Content-Length': fileSize,
     'Content-Type': contentType,
     'Cache-Control': 'private, no-store',
     'Accept-Ranges': 'bytes',
     ...extraHeaders,
-  });
+  }));
   if (isHead) {
     reply.raw.end();
     return;
@@ -306,20 +333,26 @@ export async function sendTrackAudio(req, reply, track, rawParams = {}, opts = {
   if (isHead) {
     const est = estimateTranscodedBytes(track.duration, plan.bitrate, plan.timeOffset);
     reply.hijack();
-    reply.raw.writeHead(200, {
+    reply.raw.writeHead(200, mergeReplyHeaders(reply, {
       'Content-Type': plan.profile.contentType,
       'Cache-Control': 'private, no-store',
       'Accept-Ranges': 'none',
       ...(est ? { 'Content-Length': est } : {}),
       ...transcodeHeaders,
-    });
+    }));
     reply.raw.end();
     return;
   }
 
   const controller = new AbortController();
-  const onDisconnect = () => controller.abort();
-  req.raw.on('close', onDisconnect);
+  const onDisconnect = () => {
+    if (!reply.raw.writableEnded) controller.abort();
+  };
+  const detachDisconnect = () => {
+    req.raw.off('aborted', onDisconnect);
+    reply.raw.off('close', onDisconnect);
+  };
+  req.raw.on('aborted', onDisconnect);
   reply.raw.on('close', onDisconnect);
 
   // 2. Safari/iOS prefix range probe (e.g. Range: bytes=0-1) on a cacheable track:
@@ -327,12 +360,14 @@ export async function sendTrackAudio(req, reply, track, rawParams = {}, opts = {
   if (cacheKey && cacheEnabled && isPrefixRangeProbe(req.headers.range)) {
     try {
       const cachedPath = await ensureCachedTranscode(resolved.physical, cacheKey, plan, controller.signal);
-      req.raw.off('close', onDisconnect);
-      reply.raw.off('close', onDisconnect);
-      if (controller.signal.aborted) return;
+      if (controller.signal.aborted) {
+        detachDisconnect();
+        return;
+      }
       if (cachedPath) {
         const cachedStat = await fs.promises.stat(cachedPath);
         if (cachedStat.isFile() && cachedStat.size > 0) {
+          detachDisconnect();
           recordTranscodeRequest(plan.profile.format, 'cache_hit');
           return serveValidatedFile(req, reply, cachedPath, cachedStat.size, plan.profile.format, {
             ...transcodeHeaders,
@@ -341,9 +376,10 @@ export async function sendTrackAudio(req, reply, track, rawParams = {}, opts = {
         }
       }
     } catch {
-      req.raw.off('close', onDisconnect);
-      reply.raw.off('close', onDisconnect);
-      if (controller.signal.aborted) return;
+      if (controller.signal.aborted) {
+        detachDisconnect();
+        return;
+      }
     }
   }
 
@@ -355,8 +391,7 @@ export async function sendTrackAudio(req, reply, track, rawParams = {}, opts = {
       signal: controller.signal,
     });
   } catch (err) {
-    req.raw.off('close', onDisconnect);
-    reply.raw.off('close', onDisconnect);
+    detachDisconnect();
     if (controller.signal.aborted) return;
     req.log?.error({ err: err?.message }, 'Transcode failed to start');
     return reply.status(503).send({ error: 'Transcoding unavailable' });
@@ -379,15 +414,11 @@ export async function sendTrackAudio(req, reply, track, rawParams = {}, opts = {
   }
 
   reply.hijack();
-  reply.raw.writeHead(200, responseHeaders);
+  reply.raw.writeHead(200, mergeReplyHeaders(reply, responseHeaders));
 
-  const cleanupListeners = () => {
-    req.raw.off('close', onDisconnect);
-    reply.raw.off('close', onDisconnect);
-  };
-  reply.raw.once('finish', cleanupListeners);
-  reply.raw.once('close', cleanupListeners);
-  reply.raw.once('error', cleanupListeners);
+  reply.raw.once('finish', detachDisconnect);
+  reply.raw.once('close', detachDisconnect);
+  reply.raw.once('error', detachDisconnect);
 
   pipeWithTracking(live.stream, reply.raw);
 }

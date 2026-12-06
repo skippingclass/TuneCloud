@@ -26,7 +26,7 @@ let activeImageFetches = 0;
 const imageFetchWaiters = [];
 
 async function withImageFetchSlot(fn) {
-  if (activeImageFetches >= MAX_CONCURRENT_IMAGE_FETCHES) {
+  while (activeImageFetches >= MAX_CONCURRENT_IMAGE_FETCHES) {
     await new Promise((resolve) => imageFetchWaiters.push(resolve));
   }
   activeImageFetches++;
@@ -37,6 +37,38 @@ async function withImageFetchSlot(fn) {
     const next = imageFetchWaiters.shift();
     if (next) next();
   }
+}
+
+export function isSafeArtistImageUrl(raw) {
+  if (!raw || typeof raw !== 'string') return false;
+  try {
+    const u = new URL(raw);
+    if (u.protocol !== 'https:' || u.username || u.password || u.port) return false;
+    const host = u.hostname.toLowerCase();
+    return (
+      host === 'i.scdn.co' ||
+      host.endsWith('.scdn.co') ||
+      host === 'dzcdn.net' ||
+      host.endsWith('.dzcdn.net') ||
+      host === 'api.deezer.com' ||
+      host.endsWith('.deezer.com')
+    );
+  } catch {
+    return false;
+  }
+}
+
+function hasValidImageMagic(buf) {
+  if (!Buffer.isBuffer(buf) || buf.length < 12) return false;
+  // JPEG (FF D8 FF)
+  if (buf[0] === 0xff && buf[1] === 0xd8 && buf[2] === 0xff) return true;
+  // PNG (89 50 4E 47 0D 0A 1A 0A)
+  if (buf[0] === 0x89 && buf[1] === 0x50 && buf[2] === 0x4e && buf[3] === 0x47) return true;
+  // WebP (RIFF....WEBP)
+  if (buf.subarray(0, 4).toString('ascii') === 'RIFF' && buf.subarray(8, 12).toString('ascii') === 'WEBP') return true;
+  // GIF87a / GIF89a
+  if (buf.subarray(0, 4).toString('ascii') === 'GIF8') return true;
+  return false;
 }
 
 export function normalizeArtistName(name) {
@@ -197,8 +229,11 @@ async function getSpotifyAccessToken() {
       }
 
       const data = await res.json();
+      if (typeof data?.access_token !== 'string' || !data.access_token || !Number.isFinite(Number(data.expires_in)) || Number(data.expires_in) <= 0) {
+        return { error: true, transient: true };
+      }
       accessToken = data.access_token;
-      tokenExpiresAt = Date.now() + (data.expires_in - 60) * 1000;
+      tokenExpiresAt = Date.now() + Math.max(10, Number(data.expires_in) - 60) * 1000;
       return accessToken;
     } catch {
       return { error: true, transient: true };
@@ -404,41 +439,46 @@ export async function getArtistImage(name, artistDbId) {
   }
 
   const promise = withImageFetchSlot(async () => {
-    const info = await searchArtist(name);
-    if (!info?.image) {
-      // Cache confirmed not-found lookups (when artistCache holds null) to avoid repeated churn.
-      const cleanKey = String(name || '').trim().toLowerCase();
-      if (cleanKey && artistCache.get(cleanKey) === null) {
-        artistImageMissCache.set(missKey, true, IMAGE_MISS_TTL_MS);
-      }
-      return null;
-    }
-
     let tmpPath = null;
     try {
-      const imgRes = await fetchWithTimeout(info.image, {}, REQUEST_TIMEOUT_MS);
-      if (!imgRes.ok) return null;
+      const info = await searchArtist(name);
+      if (!info?.image) {
+        // Cache confirmed not-found lookups (when artistCache holds null) to avoid repeated churn.
+        const cleanKey = String(name || '').trim().toLowerCase();
+        if (cleanKey && artistCache.get(cleanKey) === null) {
+          artistImageMissCache.set(missKey, true, IMAGE_MISS_TTL_MS);
+        }
+        return null;
+      }
+
+      if (!isSafeArtistImageUrl(info.image)) return null;
+
+      let targetUrl = info.image;
+      let imgRes = null;
+      for (let hops = 0; hops < 4; hops++) {
+        imgRes = await fetchWithTimeout(targetUrl, { redirect: 'manual' }, REQUEST_TIMEOUT_MS);
+        if (imgRes.status >= 300 && imgRes.status < 400) {
+          const loc = imgRes.headers.get('location');
+          if (!loc) return null;
+          const nextUrl = new URL(loc, targetUrl).toString();
+          if (!isSafeArtistImageUrl(nextUrl)) return null;
+          targetUrl = nextUrl;
+          continue;
+        }
+        break;
+      }
+      if (!imgRes || !imgRes.ok) return null;
 
       const contentLength = parseInt(imgRes.headers.get('content-length'), 10);
       if (Number.isFinite(contentLength) && contentLength > MAX_IMAGE_SIZE) {
         return null;
       }
 
-      if (!imgRes.body) return null;
-
-      const chunks = [];
-      let totalBytes = 0;
-      for await (const chunk of imgRes.body) {
-        totalBytes += chunk.length;
-        if (totalBytes > MAX_IMAGE_SIZE) {
-          return null;
-        }
-        chunks.push(chunk);
+      const buf = Buffer.from(await imgRes.arrayBuffer());
+      if (buf.length === 0 || buf.length > MAX_IMAGE_SIZE || !hasValidImageMagic(buf)) {
+        return null;
       }
 
-      if (totalBytes === 0) return null;
-
-      const buf = Buffer.concat(chunks);
       await fs.promises.mkdir(coversDir, { recursive: true });
       tmpPath = path.join(coversDir, `.artist_${safeId}.${crypto.randomUUID()}.tmp`);
       await fs.promises.writeFile(tmpPath, buf);
@@ -450,6 +490,9 @@ export async function getArtistImage(name, artistDbId) {
       return null;
     } finally {
       if (tmpPath) await fs.promises.unlink(tmpPath).catch(() => {});
+    }
+  }).finally(() => {
+    if (imageInFlight.get(safeId) === promise) {
       imageInFlight.delete(safeId);
     }
   });

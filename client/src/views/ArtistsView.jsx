@@ -117,6 +117,12 @@ export function ArtistsView({ onArtistClick }) {
 
   const totalPages = Math.ceil(total / DEFAULT_ARTISTS_PAGE_SIZE) || 1;
 
+  useEffect(() => {
+    if (!loading && page > totalPages) {
+      setPage(totalPages);
+    }
+  }, [loading, page, totalPages, setPage]);
+
   return (
     <div className="space-y-6 animate-fade-in">
       <div className="flex flex-wrap items-center justify-between gap-3">

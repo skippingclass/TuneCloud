@@ -13,6 +13,7 @@ export function FavoritesProvider({ children }) {
   const loadAbortRef = useRef(null);
   const loadReqIdRef = useRef(0);
   const toggleSeqRef = useRef(new Map());
+  const confirmedRef = useRef({ track: new Set(), album: new Set(), artist: new Set() });
 
   useEffect(() => () => {
     mountedRef.current = false;
@@ -40,6 +41,11 @@ export function FavoritesProvider({ children }) {
       const artistIds = new Set(
         data.artist_ids || (data.artists || []).map((a) => (typeof a === 'number' ? a : a.id))
       );
+      confirmedRef.current = {
+        track: new Set(trackIds),
+        album: new Set(albumIds),
+        artist: new Set(artistIds),
+      };
       setStarredTrackIds(trackIds);
       setStarredAlbumIds(albumIds);
       setStarredArtistIds(artistIds);
@@ -58,21 +64,26 @@ export function FavoritesProvider({ children }) {
 
   const toggleFavorite = useCallback(async (kind, id, setter, apiToggle) => {
     if (!id) return;
+    // Invalidate any in-flight initial loadFavorites so it cannot overwrite this user toggle.
+    loadReqIdRef.current += 1;
+    loadAbortRef.current?.abort();
+
     const key = `${kind}:${id}`;
     const seq = (toggleSeqRef.current.get(key) || 0) + 1;
     toggleSeqRef.current.set(key, seq);
 
-    let prevValue = false;
     setter((prev) => {
       const next = new Set(prev);
-      prevValue = next.has(id);
-      if (prevValue) next.delete(id);
+      if (next.has(id)) next.delete(id);
       else next.add(id);
       return next;
     });
 
     try {
       const res = await apiToggle(id);
+      const confirmedSet = confirmedRef.current[kind];
+      if (res?.starred) confirmedSet.add(id);
+      else confirmedSet.delete(id);
       if (!mountedRef.current || toggleSeqRef.current.get(key) !== seq) return;
       setter((prev) => {
         const next = new Set(prev);
@@ -83,9 +94,10 @@ export function FavoritesProvider({ children }) {
     } catch (err) {
       if (!mountedRef.current) return;
       if (toggleSeqRef.current.get(key) === seq) {
+        const confirmed = confirmedRef.current[kind].has(id);
         setter((prev) => {
           const next = new Set(prev);
-          if (prevValue) next.add(id);
+          if (confirmed) next.add(id);
           else next.delete(id);
           return next;
         });

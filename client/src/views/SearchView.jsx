@@ -29,6 +29,7 @@ import { GenrePill } from '../components/cards/GenrePill.jsx';
 import { ArtistLinks } from '../components/common/ArtistLinks.jsx';
 import { usePlayer } from '../context/PlayerContext.jsx';
 import { useFavorites } from '../context/FavoritesContext.jsx';
+import { hasOpenDialog } from '../hooks/useDialog.js';
 import {
   loadArtistImageCache,
   saveArtistImageCache,
@@ -365,7 +366,8 @@ export function SearchView({
       if (
         ['INPUT', 'TEXTAREA', 'SELECT', 'BUTTON'].includes(target?.tagName) ||
         target?.isContentEditable ||
-        document.querySelector('[role="dialog"]')
+        hasOpenDialog() ||
+        document.querySelector('[role="dialog"], [role="alertdialog"]')
       ) {
         return;
       }
@@ -533,7 +535,8 @@ export function SearchView({
   const handlePlaySearchTrack = useCallback(
     (track) => {
       rememberQuery(query);
-      playTrack(track, results?.tracks || [track]);
+      const playable = (results?.tracks || []).filter((t) => t.available !== false);
+      playTrack(track, playable.length > 0 ? playable : [track]);
     },
     [playTrack, query, rememberQuery, results],
   );
@@ -638,6 +641,7 @@ export function SearchView({
           onKeyDown={(e) => {
             if (e.key === 'Enter' || e.key === ' ') {
               e.preventDefault();
+              e.stopPropagation();
               handleCardClick();
             }
           }}
@@ -752,7 +756,6 @@ export function SearchView({
                   type="button"
                   role="tab"
                   aria-selected={active}
-                  aria-pressed={active}
                   onClick={() => setTab(item.id)}
                   className={`search-tab ${active ? 'is-active' : ''} ${empty ? 'is-empty' : ''}`}
                 >

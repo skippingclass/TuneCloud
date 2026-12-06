@@ -33,8 +33,10 @@ export function KawarpAmbience({ coverUrl, isPlaying = true, variant = 'full', c
   const playingRef = useRef(isPlaying);
   const speedRef = useRef(bgSpeed);
   const intensityRef = useRef(bgIntensity);
-  const [webglReady, setWebglReady] = useState(false);
+  const [webglState, setWebglState] = useState(dynamicEnabled ? 'pending' : 'fallback');
+  const [restoreSeq, setRestoreSeq] = useState(0);
   const [fallbackPalette, setFallbackPalette] = useState(null);
+  const webglReady = webglState === 'ready';
 
   playingRef.current = isPlaying;
   speedRef.current = bgSpeed;
@@ -56,17 +58,20 @@ export function KawarpAmbience({ coverUrl, isPlaying = true, variant = 'full', c
     if (!dynamicEnabled) {
       rendererRef.current?.destroy();
       rendererRef.current = null;
-      setWebglReady(false);
+      setWebglState('fallback');
       return undefined;
     }
 
     const canvas = canvasRef.current;
-    if (!canvas) return undefined;
+    if (!canvas) {
+      setWebglState('fallback');
+      return undefined;
+    }
 
     const opts = VARIANT_OPTIONS[variant] || VARIANT_OPTIONS.full;
     const renderer = createKawarpRenderer(canvas, opts);
     if (!renderer) {
-      setWebglReady(false);
+      setWebglState('fallback');
       return undefined;
     }
 
@@ -74,13 +79,14 @@ export function KawarpAmbience({ coverUrl, isPlaying = true, variant = 'full', c
     renderer.setSpeedScale(speedRef.current);
     renderer.setIntensityScale(intensityRef.current / 100);
     rendererRef.current = renderer;
-    setWebglReady(true);
+    setWebglState('ready');
 
     let rafId = 0;
+    let contextLost = false;
     let lastTs = performance.now();
 
     const loop = (now) => {
-      if (typeof document !== 'undefined' && document.visibilityState === 'hidden') {
+      if (contextLost || (typeof document !== 'undefined' && document.visibilityState === 'hidden')) {
         rafId = 0;
         return;
       }
@@ -91,35 +97,60 @@ export function KawarpAmbience({ coverUrl, isPlaying = true, variant = 'full', c
     };
 
     const onVisibility = () => {
-      if (document.visibilityState === 'visible' && !rafId) {
+      if (!contextLost && document.visibilityState === 'visible' && !rafId) {
         lastTs = performance.now();
         rafId = requestAnimationFrame(loop);
       }
     };
 
+    const onContextLost = (event) => {
+      event.preventDefault();
+      contextLost = true;
+      if (rafId) {
+        cancelAnimationFrame(rafId);
+        rafId = 0;
+      }
+      setWebglState('fallback');
+    };
+
+    const onContextRestored = () => {
+      setRestoreSeq((n) => n + 1);
+    };
+
     rafId = requestAnimationFrame(loop);
     document.addEventListener('visibilitychange', onVisibility);
+    canvas.addEventListener('webglcontextlost', onContextLost);
+    canvas.addEventListener('webglcontextrestored', onContextRestored);
 
     return () => {
       document.removeEventListener('visibilitychange', onVisibility);
+      canvas.removeEventListener('webglcontextlost', onContextLost);
+      canvas.removeEventListener('webglcontextrestored', onContextRestored);
       if (rafId) cancelAnimationFrame(rafId);
       renderer.destroy();
       if (rendererRef.current === renderer) rendererRef.current = null;
-      setWebglReady(false);
+      setWebglState('fallback');
     };
-  }, [dynamicEnabled, variant]);
+  }, [dynamicEnabled, variant, restoreSeq]);
 
   useEffect(() => {
-    if (!coverUrl) return undefined;
+    if (webglState === 'pending') return undefined;
+    if (!coverUrl) {
+      if (webglState === 'ready' && rendererRef.current) {
+        rendererRef.current.clearTexture(performance.now());
+      }
+      setFallbackPalette(null);
+      return undefined;
+    }
     let active = true;
 
-    if (webglReady && rendererRef.current) {
+    if (webglState === 'ready' && rendererRef.current) {
       loadBlurredCoverPixels(coverUrl).then((pixels) => {
         if (active && pixels && rendererRef.current) {
           rendererRef.current.uploadBlurredPixels(pixels, performance.now());
         }
       });
-    } else {
+    } else if (webglState === 'fallback') {
       extractPalette(coverUrl).then((colors) => {
         if (active) setFallbackPalette({ coverUrl, colors });
       });
@@ -128,7 +159,7 @@ export function KawarpAmbience({ coverUrl, isPlaying = true, variant = 'full', c
     return () => {
       active = false;
     };
-  }, [coverUrl, webglReady]);
+  }, [coverUrl, webglState, restoreSeq]);
 
   const colors = fallbackPalette && fallbackPalette.coverUrl === coverUrl ? fallbackPalette.colors : null;
 

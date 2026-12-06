@@ -339,9 +339,9 @@ export function parseTtml(ttmlContent, trackDurationMs = 0) {
     const pIsBg = pRole === 'x-bg';
     const pAgent = getAttr(pAttrs, 'agent').trim();
     if (pAgent && !primaryAgent && !pIsBg) {
-      primaryAgent = pAgent;
+      primaryAgent = pAgent === 'v2' ? 'v1' : pAgent;
     }
-    const isOpposite = Boolean(pAgent && ((primaryAgent && pAgent !== primaryAgent && pAgent !== 'v1000') || pAgent === 'v2'));
+    const isOpposite = Boolean(pAgent && primaryAgent && pAgent !== primaryAgent && pAgent !== 'v1000');
 
     let nextBgGroupId = 0;
     const pBgGroup = pIsBg ? nextBgGroupId++ : -1;
@@ -405,25 +405,58 @@ export function parseTtml(ttmlContent, trackDurationMs = 0) {
               skip: false,
             });
           } else if (spanBegin !== null) {
-            // Collect leaf timed span text until matching </span >
+            // Collect leaf timed span text until matching </span>, skipping nested translation/romanization subtrees
+            // and honoring nested child timed spans when present.
             let depth = 1;
+            let skipDepth = 0;
             let spanText = '';
+            let sawChildTimedSpan = false;
+            const nestedStartIdx = idx;
             while (depth > 0 && idx + 1 < tokens.length) {
               idx++;
               const st = tokens[idx];
-              if (st.type === 'start') depth++;
-              else if (st.type === 'end') depth--;
-              else if (st.type === 'text') spanText += st.text;
+              if (st.type === 'start') {
+                depth++;
+                if (skipDepth > 0) {
+                  skipDepth++;
+                } else if (st.name === 'span') {
+                  const childRole = getAttr(st.attrs, 'role').trim();
+                  if (childRole === 'x-translation' || childRole === 'x-roman') {
+                    skipDepth = 1;
+                  } else if (childRole === 'x-bg' || (st.attrs.begin !== undefined && parseTtmlTimestamp(st.attrs.begin) !== null)) {
+                    sawChildTimedSpan = true;
+                  }
+                }
+              } else if (st.type === 'end') {
+                depth--;
+                if (skipDepth > 0) skipDepth--;
+              } else if (st.type === 'text' && skipDepth === 0) {
+                spanText += st.text;
+              }
             }
-            chunks.push({
-              isTimed: true,
-              isWhitespace: false,
-              text: spanText,
-              startMs: spanBegin,
-              endMs: spanEnd !== null ? spanEnd : -1,
-              isBackground: isBg,
-              backgroundGroup: bgGroup,
-            });
+            if (sawChildTimedSpan) {
+              // Rewind and process as a container span so child timed/bg spans are parsed properly.
+              idx = nestedStartIdx;
+              contextStack.push({
+                tag: 'span',
+                isBackground: isBg,
+                backgroundGroup: bgGroup,
+                begin: spanBegin,
+                end: spanEnd !== null ? spanEnd : -1,
+                hasChildSpans: false,
+                skip: false,
+              });
+            } else {
+              chunks.push({
+                isTimed: true,
+                isWhitespace: false,
+                text: spanText,
+                startMs: spanBegin,
+                endMs: spanEnd !== null ? spanEnd : -1,
+                isBackground: isBg,
+                backgroundGroup: bgGroup,
+              });
+            }
           } else {
             contextStack.push({
               tag: 'span',
@@ -606,6 +639,7 @@ export function parseTtml(ttmlContent, trackDurationMs = 0) {
       text: line.text,
     };
     if (line.opposite) outLine.opposite = true;
+    if (line.isStandaloneBg) outLine.isBackground = true;
     if (syllables) outLine.syllables = syllables;
     if (line.background) outLine.background = line.background;
     richLines.push(outLine);

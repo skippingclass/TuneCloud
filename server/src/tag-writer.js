@@ -29,7 +29,12 @@ export function writeAudioTags(filePath, format, updates) {
     if (updates.genre !== undefined) file.tag.genres = updates.genre ? [updates.genre] : [];
     if (updates.genres !== undefined) file.tag.genres = updates.genres;
     if (updates.albumArtist !== undefined) file.tag.albumArtists = updates.albumArtist ? [updates.albumArtist] : [];
-    if (updates.composer !== undefined) file.tag.composers = updates.composer ? [updates.composer] : [];
+    if (updates.composer !== undefined) {
+      const composers = updates.composer
+        ? String(updates.composer).split(';').map(s => s.trim()).filter(Boolean)
+        : [];
+      file.tag.composers = composers;
+    }
     if (updates.musicBrainzId !== undefined) file.tag.musicBrainzTrackId = updates.musicBrainzId;
     if (updates.albumMusicBrainzId !== undefined) file.tag.musicBrainzReleaseId = updates.albumMusicBrainzId;
     if (updates.discNumber !== undefined) file.tag.disc = updates.discNumber || 0;

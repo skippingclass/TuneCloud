@@ -25,10 +25,22 @@ export function resolveCallbackBaseUrl(req = null) {
     return process.env.PUBLIC_URL;
   }
   if (!req) return null;
+  const host = typeof req.headers?.host === 'string' && req.headers.host && !/[\s/@\\]/.test(req.headers.host)
+    ? req.headers.host
+    : null;
   const origin = req.headers?.origin;
-  if (isSafeCallbackUrl(origin)) return origin;
-  const host = req.headers?.host;
-  if (typeof host === 'string' && host && !/[\s/@\\]/.test(host)) {
+  if (isSafeCallbackUrl(origin)) {
+    const allowedOrigins = (process.env.CORS_ORIGIN || '')
+      .split(',')
+      .map(s => s.trim().toLowerCase())
+      .filter(s => s && s !== '*');
+    const originUrl = new URL(origin);
+    const originNormalized = originUrl.origin.toLowerCase();
+    const matchesCors = allowedOrigins.length > 0 && allowedOrigins.includes(originNormalized);
+    const matchesHost = host ? originUrl.host.toLowerCase() === host.toLowerCase() : allowedOrigins.length === 0;
+    if (matchesCors || matchesHost) return origin;
+  }
+  if (host) {
     const proto = req.protocol === 'https' ? 'https' : 'http';
     const candidate = `${proto}://${host}`;
     if (isSafeCallbackUrl(candidate)) return candidate;
@@ -100,8 +112,12 @@ export function encryptSession(value) {
 }
 
 export function decryptSession(value) {
-  const [iv, tag, data] = value.split(':').map(v => Buffer.from(v, 'hex'));
-  const decipher = crypto.createDecipheriv('aes-256-gcm', encryptionKey(), iv);
+  if (typeof value !== 'string') throw new Error('Invalid encrypted session');
+  const parts = value.split(':');
+  if (parts.length !== 3) throw new Error('Malformed encrypted session');
+  const [iv, tag, data] = parts.map(v => Buffer.from(v, 'hex'));
+  if (iv.length !== 12 || tag.length !== 16) throw new Error('Invalid GCM parameters');
+  const decipher = crypto.createDecipheriv('aes-256-gcm', encryptionKey(), iv, { authTagLength: 16 });
   decipher.setAuthTag(tag);
   return Buffer.concat([decipher.update(data), decipher.final()]).toString('utf8');
 }
@@ -204,48 +220,73 @@ export function batchParams(entries) {
 }
 
 export async function processAccount(userId, request = lastfmRequest) {
-  // Keep the account and batch locked through delivery. PostgreSQL releases locks
-  // on crash/rollback, so no stuck processing jobs or separate lease service.
-  return transaction(async client => {
+  // Phase 1: Claim a due batch in a short transaction with a 60s lease on next_attempt_at
+  // so no DB pool connection or FOR UPDATE row lock is held during external Last.fm HTTP I/O.
+  const claimed = await transaction(async client => {
     const account = (await client.query(`SELECT * FROM lastfm_accounts WHERE user_id=$1 AND enabled AND NOT needs_reauth FOR UPDATE SKIP LOCKED`, [userId])).rows[0];
-    if (!account) return;
+    if (!account) return null;
     const entries = (await client.query(`SELECT * FROM lastfm_outbox WHERE user_id=$1 AND connection_id=$2 AND status='pending' AND next_attempt_at<=now()
       ORDER BY (payload->>'timestamp')::bigint,id LIMIT 50 FOR UPDATE SKIP LOCKED`, [userId, account.connection_id])).rows;
-    if (!entries.length) return;
+    if (!entries.length) return null;
     const creds = await resolveUserCredentials(client, userId);
     if (!creds) {
       await client.query('UPDATE lastfm_accounts SET needs_reauth=true WHERE user_id=$1', [userId]);
-      return;
+      return null;
     }
     let session;
     try { session = decryptSession(account.session_secret); }
     catch {
       await client.query('UPDATE lastfm_accounts SET needs_reauth=true WHERE user_id=$1', [userId]);
-      return;
+      return null;
     }
-    try {
-      const result = request === lastfmRequest
-        ? await lastfmRequest('track.scrobble', batchParams(entries), session, globalThis.fetch, creds)
-        : await request('track.scrobble', batchParams(entries), session, creds);
-      const raw = result.scrobbles?.scrobble;
-      const items = Array.isArray(raw) ? raw : raw ? [raw] : [];
-      if (items.length !== entries.length || items.some(item => !/^\d+$/.test(String(item.ignoredMessage?.code ?? '')))) throw new LastfmError('invalid-response', true);
+    await client.query(
+      `UPDATE lastfm_outbox SET next_attempt_at=now()+interval '60 seconds', updated_at=now() WHERE id=ANY($1::bigint[])`,
+      [entries.map(e => e.id)]
+    );
+    return { account, entries, creds, session };
+  });
+
+  if (!claimed) return;
+  const { entries, creds, session } = claimed;
+
+  // Phase 2: Perform upstream Last.fm HTTP call outside any DB transaction.
+  let result = null;
+  let deliveryError = null;
+  try {
+    result = request === lastfmRequest
+      ? await lastfmRequest('track.scrobble', batchParams(entries), session, globalThis.fetch, creds)
+      : await request('track.scrobble', batchParams(entries), session, creds);
+    const raw = result?.scrobbles?.scrobble;
+    const items = Array.isArray(raw) ? raw : raw ? [raw] : [];
+    if (items.length !== entries.length || items.some(item => !/^\d+$/.test(String(item.ignoredMessage?.code ?? '')))) {
+      throw new LastfmError('invalid-response', true);
+    }
+    result = items;
+  } catch (error) {
+    if (!(error instanceof LastfmError)) throw error;
+    deliveryError = error;
+  }
+
+  // Phase 3: Persist delivery outcome in a short transaction.
+  return transaction(async client => {
+    if (!deliveryError) {
       for (const [i, entry] of entries.entries()) {
-        const code = String(items[i].ignoredMessage?.code ?? '');
-        if (!/^\d+$/.test(code)) throw new LastfmError('invalid-response', true);
+        const code = String(result[i].ignoredMessage?.code ?? '');
         const retry = code === '5'; // Daily scrobble limit, not a permanent rejection.
         await client.query(`UPDATE lastfm_outbox SET status=$2, attempts=attempts+1, last_error=$3,
           next_attempt_at=now()+interval '24 hours',updated_at=now() WHERE id=$1`,
         [entry.id, retry ? 'pending' : code === '0' ? 'sent' : 'ignored', code === '0' ? null : `Last.fm ignored scrobble (code ${code})`]);
       }
-    } catch (error) {
-      if (!(error instanceof LastfmError)) throw error;
-      if (error.code === 9) await client.query('UPDATE lastfm_accounts SET needs_reauth=true WHERE user_id=$1', [userId]);
-      await client.query(`UPDATE lastfm_outbox SET status=$2, attempts=attempts+1, last_error=$3,
-        next_attempt_at=now()+CASE WHEN $4::int IS NOT NULL THEN $4 ELSE LEAST(3600,10*(1<<LEAST(attempts,9))) END*interval '1 second',
-        updated_at=now() WHERE id=ANY($1::bigint[])`,
-      [entries.map(e => e.id), error.retryable || error.code === 9 ? 'pending' : 'failed', error.message, error.code === 29 ? 300 : null]);
+      return;
     }
+    const authOrKeyError = [4, 9, 10, 13, 26].includes(deliveryError.code);
+    if (authOrKeyError) {
+      await client.query('UPDATE lastfm_accounts SET needs_reauth=true WHERE user_id=$1', [userId]);
+    }
+    await client.query(`UPDATE lastfm_outbox SET status=$2, attempts=attempts+1, last_error=$3,
+      next_attempt_at=now()+CASE WHEN $4::int IS NOT NULL THEN $4 ELSE LEAST(3600,10*(1<<LEAST(attempts,9))) END*interval '1 second',
+      updated_at=now() WHERE id=ANY($1::bigint[])`,
+    [entries.map(e => e.id), deliveryError.retryable || deliveryError.code === 9 ? 'pending' : 'failed', deliveryError.message, deliveryError.code === 29 ? 300 : null]);
   });
 }
 

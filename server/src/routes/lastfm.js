@@ -20,7 +20,7 @@ import {
 
 const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const credentialFormat = /^[A-Za-z0-9_-]{16,128}$/;
-const fail = (message, statusCode = 400) => Object.assign(new Error(message), { statusCode });
+const fail = (message, statusCode = 400) => Object.assign(new Error(message), { statusCode, expose: true });
 const fields = Object.keys(DEFAULT_SETTINGS);
 function settings(account) { return Object.fromEntries(fields.map(key => [key, account?.[key] ?? DEFAULT_SETTINGS[key]])); }
 function validateSettings(body) {
@@ -52,18 +52,25 @@ export default async function lastfmRoutes(app, { request = lastfmRequest } = {}
 
   app.get('/api/lastfm', auth, async req => {
     const account = (await query('SELECT * FROM lastfm_accounts WHERE user_id=$1', [req.user.id])).rows[0];
-    const customRow = (await query('SELECT api_key_hint FROM lastfm_user_credentials WHERE user_id=$1', [req.user.id])).rows[0];
+    const customRow = (await query('SELECT api_key_encrypted, api_secret_encrypted, api_key_hint FROM lastfm_user_credentials WHERE user_id=$1', [req.user.id])).rows[0];
     const counts = (await query('SELECT status,count(*)::int AS count FROM lastfm_outbox WHERE user_id=$1 GROUP BY status', [req.user.id])).rows;
     const hasCallback = Boolean(resolveCallbackBaseUrl(req));
     const hasEnc = hasEncryptionKey();
     const serverConfigured = Boolean(configured() || (serverCredentials() && hasEnc && hasCallback));
-    const hasCustomKey = Boolean(customRow);
+    let hasCustomKey = false;
+    if (customRow && hasEnc) {
+      try {
+        hasCustomKey = Boolean(decryptSession(customRow.api_key_encrypted) && decryptSession(customRow.api_secret_encrypted));
+      } catch {
+        hasCustomKey = false;
+      }
+    }
     const isConfigured = Boolean(hasEnc && hasCallback && (hasCustomKey || serverCredentials()));
     return {
       configured: isConfigured,
       serverConfigured,
       hasCustomKey,
-      customKeyHint: customRow?.api_key_hint || null,
+      customKeyHint: hasCustomKey ? (customRow?.api_key_hint || null) : null,
       canConfigureCustomKey: Boolean(hasEnc && hasCallback),
       connected: Boolean(account),
       username: account?.username || null,
@@ -251,7 +258,12 @@ export default async function lastfmRoutes(app, { request = lastfmRequest } = {}
   });
 
   app.post('/api/lastfm/retry', auth, async req => {
-    await query(`UPDATE lastfm_outbox SET next_attempt_at=now() WHERE user_id=$1 AND status='pending' AND last_error IS NOT NULL`, [req.user.id]);
+    await query(
+      `UPDATE lastfm_outbox
+       SET status='pending', next_attempt_at=now(), updated_at=now()
+       WHERE user_id=$1 AND (status='failed' OR (status='pending' AND last_error IS NOT NULL))`,
+      [req.user.id]
+    );
     return { success: true };
   });
 
@@ -301,7 +313,7 @@ export default async function lastfmRoutes(app, { request = lastfmRequest } = {}
   // Route-local upstream errors have safe messages; Fastify handles validation/DB errors.
   app.setErrorHandler((error, req, reply) => {
     if (error instanceof LastfmError) return reply.code(502).send({ error: error.message });
-    if (error.statusCode && error.statusCode < 500) return reply.code(error.statusCode).send({ error: error.message });
+    if (error.expose || (error.statusCode && error.statusCode < 500)) return reply.code(error.statusCode || 400).send({ error: error.message });
     req.log.error({ code: error.code }, 'Last.fm operation failed');
     reply.code(error.statusCode || 500).send({ error: 'Last.fm operation unavailable' });
   });

@@ -20,6 +20,7 @@ import fs from 'fs';
 import path from 'path';
 
 const MAX_INT32 = 2147483647;
+const MAX_OFFSET = 10_000_000;
 const TRACK_PUBLIC_COLUMNS = `t.id, t.file_name, t.file_size, t.duration, t.title, t.track_number,
   t.disc_number, t.genre, t.year, t.bitrate, t.sample_rate, t.format, t.album_id,
   t.metadata, t.track_artist_credit, t.album_artist_credit, t.composer,
@@ -45,6 +46,12 @@ export default async function trackRoutes(fastify) {
   // Enforce the 30-day Spicy Lyrics ToS cache retention limit even for unplayed tracks.
   const purgeExpiredSpicyLyrics = () => {
     query("DELETE FROM track_lyrics WHERE source = 'spicy_lyrics' AND updated_at < NOW() - INTERVAL '30 days'").catch(() => {});
+    query(
+      `UPDATE user_track_lyrics
+       SET synced = NULL, type = NULL, lyrics = NULL, enhanced_lyrics = NULL,
+           source = NULL, provider_meta = NULL, manual_override = FALSE, fetched_at = NULL
+       WHERE source = 'spicy_lyrics' AND COALESCE(fetched_at, updated_at) < NOW() - INTERVAL '30 days'`
+    ).catch(() => {});
   };
   let lyricsPurgeTimer = null;
   fastify.addHook('onListen', async () => {
@@ -61,7 +68,7 @@ export default async function trackRoutes(fastify) {
 
     const maxLimit = 200;
     const safeLimit = Math.min(Math.max(1, parseInt(limit, 10) || 50), maxLimit);
-    const safeOffset = Math.max(0, parseInt(offset, 10) || 0);
+    const safeOffset = Math.min(MAX_OFFSET, Math.max(0, parseInt(offset, 10) || 0));
     const userId = req.user?.id || 0;
 
     const dir = order === 'desc' ? 'DESC' : 'ASC';
@@ -164,7 +171,7 @@ export default async function trackRoutes(fastify) {
   // Personal listening events, including repeated plays of the same track.
   fastify.get('/api/history', { preHandler: requireAuth }, async (req) => {
     const limit = Math.min(100, Math.max(1, parseInt(req.query.limit, 10) || 50));
-    const offset = Math.max(0, parseInt(req.query.offset, 10) || 0);
+    const offset = Math.min(MAX_OFFSET, Math.max(0, parseInt(req.query.offset, 10) || 0));
     const userId = req.user.id;
     const { rows } = await query(
       `SELECT ph.id AS history_id, ph.played_at, t.id, t.title, t.file_name,
@@ -223,7 +230,11 @@ export default async function trackRoutes(fastify) {
     const { limit, offset, sort, order, q, genre, year, all, artist_id, exclude_id } = req.query;
     const isAll = all === 'true' || all === '1';
     const safeLimit = isAll ? 5000 : Math.min(200, Math.max(1, parseInt(limit, 10) || 50));
-    const safeOffset = isAll ? 0 : Math.max(0, parseInt(offset, 10) || 0);
+    const safeOffset = isAll ? 0 : Math.min(MAX_OFFSET, Math.max(0, parseInt(offset, 10) || 0));
+
+    if (typeof q === 'string' && q.length > 500) {
+      return reply.status(400).send({ error: 'Search query too long' });
+    }
 
     const conditions = [
       'EXISTS (SELECT 1 FROM tracks t WHERE t.album_id = al.id AND t.missing_since IS NULL)',
@@ -255,17 +266,19 @@ export default async function trackRoutes(fastify) {
     }
 
     if (year && year !== 'all') {
-      const yVal = parseInt(year, 10);
-      if (!isNaN(yVal)) {
-        params.push(yVal);
-        conditions.push(`al.year = $${params.length}`);
+      const yVal = parseIntParam(year, { allowZero: true });
+      if (yVal === null || yVal > 9999) {
+        return reply.status(400).send({ error: 'Invalid year' });
       }
+      params.push(yVal);
+      conditions.push(`al.year = $${params.length}`);
     }
 
     const whereClause = conditions.length > 0 ? `WHERE ${conditions.join(' AND ')}` : '';
 
     let sortClause = 'al.title ASC, al.id ASC';
     const sortDir = (order || '').toLowerCase() === 'desc' ? 'DESC' : 'ASC';
+    const descDefaultDir = (order || 'desc').toLowerCase() === 'asc' ? 'ASC' : 'DESC';
     if (sort === 'title_asc' || (sort === 'title' && sortDir === 'ASC')) {
       sortClause = 'al.title ASC, al.id ASC';
     } else if (sort === 'title_desc' || (sort === 'title' && sortDir === 'DESC')) {
@@ -277,11 +290,11 @@ export default async function trackRoutes(fastify) {
     } else if (sort === 'duration') {
       sortClause = `ts.duration ${sortDir} NULLS LAST, al.id ASC`;
     } else if (sort === 'play_count') {
-      sortClause = `ups.play_count ${sortDir} NULLS LAST, ts.global_play_count ${sortDir} NULLS LAST, al.id ASC`;
+      sortClause = `COALESCE(ups.play_count, 0) ${sortDir}, COALESCE(ts.global_play_count, 0) ${sortDir}, al.id ASC`;
     } else if (sort === 'created_at') {
-      sortClause = 'al.created_at DESC NULLS LAST, al.id DESC';
+      sortClause = `al.created_at ${descDefaultDir} NULLS LAST, al.id ${descDefaultDir}`;
     } else if (sort === 'recent') {
-      sortClause = 'ups.last_played_at DESC NULLS LAST, ts.global_last_played_at DESC NULLS LAST, al.id DESC';
+      sortClause = `ups.last_played_at ${descDefaultDir} NULLS LAST, ts.global_last_played_at ${descDefaultDir} NULLS LAST, al.id ${descDefaultDir}`;
     }
 
     const userParamIndex = params.length + 1;
@@ -365,7 +378,11 @@ export default async function trackRoutes(fastify) {
     const { limit, offset, sort, order, q, all } = req.query;
     const isAll = all === 'true' || all === '1';
     const safeLimit = isAll ? 5000 : Math.min(200, Math.max(1, parseInt(limit, 10) || 50));
-    const safeOffset = isAll ? 0 : Math.max(0, parseInt(offset, 10) || 0);
+    const safeOffset = isAll ? 0 : Math.min(MAX_OFFSET, Math.max(0, parseInt(offset, 10) || 0));
+
+    if (typeof q === 'string' && q.length > 500) {
+      return reply.status(400).send({ error: 'Search query too long' });
+    }
 
     const conditions = [
       "a.name NOT LIKE '%,%'",
@@ -450,24 +467,32 @@ export default async function trackRoutes(fastify) {
 
     let artist = artistRes.rows[0];
 
+    const userId = req.user?.id || 0;
     const tracksRes = await query(
       `SELECT t.id, t.file_name, t.duration, t.title, t.track_number,
               t.disc_number, t.genre, t.year, t.bitrate, t.sample_rate, t.format, t.file_size, t.metadata, t.album_artist_credit,
               (t.missing_since IS NULL) AS available,
-              COALESCE(t.play_count, 0) as play_count, t.last_played_at,
+              COALESCE(uph.user_play_count, 0)::int as play_count,
+              uph.user_last_played_at as last_played_at,
+              COALESCE(t.play_count, 0)::int as global_play_count,
+              t.last_played_at as global_last_played_at,
               COALESCE(t.track_artist_credit, a.name) as artist, a.name as primary_artist, a.id as artist_id,
               al.title as album, al.id as album_id,
               COALESCE(t.cover_path, al.cover_path) as cover_path
        FROM tracks t
        LEFT JOIN artists a ON t.artist_id = a.id
        LEFT JOIN albums al ON t.album_id = al.id
+       LEFT JOIN (
+         SELECT track_id, COUNT(*)::int as user_play_count, MAX(played_at) as user_last_played_at
+         FROM play_history WHERE user_id = $3 GROUP BY track_id
+       ) uph ON uph.track_id = t.id
        WHERE (LOWER(a.name) = LOWER($1) OR LOWER(t.album_artist_credit)=LOWER($1) OR EXISTS (SELECT 1 FROM track_credits c JOIN artists ca ON ca.id=c.artist_id WHERE c.track_id=t.id AND c.role IN ('artist','albumartist') AND LOWER(ca.name)=LOWER($2)) OR ((LOWER(COALESCE(a.name,'')) <> LOWER(COALESCE(t.track_artist_credit,''))
              OR (t.album_artist_credit IS NOT NULL AND LOWER(BTRIM(split_part(t.track_artist_credit, ',', 1)))=LOWER(t.album_artist_credit)
                  AND LOWER(t.album_artist_credit)<>LOWER(t.track_artist_credit)))
            AND EXISTS (SELECT 1 FROM regexp_split_to_table(t.track_artist_credit, '[,;]|[[:space:]]+(feat[.]?|ft[.]?|featuring|vs[.]?)[[:space:]]+', 'i') credit WHERE LOWER(BTRIM(credit))=LOWER($2))))
          AND t.missing_since IS NULL
        ORDER BY al.year DESC NULLS LAST, al.title ASC, t.disc_number ASC, COALESCE(t.track_number, 999) ASC, t.file_name ASC`,
-      [trimmed, trimmed]
+      [trimmed, trimmed, userId]
     );
 
     if (!artist && tracksRes.rows.length === 0) {
@@ -544,24 +569,32 @@ export default async function trackRoutes(fastify) {
       return reply.status(404).send({ error: 'Artist not found' });
     }
 
+    const userId = req.user?.id || 0;
     const tracksRes = await query(
       `SELECT t.id, t.file_name, t.duration, t.title, t.track_number,
               t.disc_number, t.genre, t.year, t.bitrate, t.sample_rate, t.format, t.file_size, t.metadata, t.album_artist_credit,
               (t.missing_since IS NULL) AS available,
-              COALESCE(t.play_count, 0) as play_count, t.last_played_at,
+              COALESCE(uph.user_play_count, 0)::int as play_count,
+              uph.user_last_played_at as last_played_at,
+              COALESCE(t.play_count, 0)::int as global_play_count,
+              t.last_played_at as global_last_played_at,
               COALESCE(t.track_artist_credit, a.name) as artist, a.name as primary_artist, a.id as artist_id,
               al.title as album, al.id as album_id,
               COALESCE(t.cover_path, al.cover_path) as cover_path
        FROM tracks t
        LEFT JOIN artists a ON t.artist_id = a.id
        LEFT JOIN albums al ON t.album_id = al.id
+       LEFT JOIN (
+         SELECT track_id, COUNT(*)::int as user_play_count, MAX(played_at) as user_last_played_at
+         FROM play_history WHERE user_id = $3 GROUP BY track_id
+       ) uph ON uph.track_id = t.id
        WHERE (t.artist_id = $1 OR al.artist_id=$1 OR EXISTS (SELECT 1 FROM track_credits c JOIN artists ca ON ca.id=c.artist_id WHERE c.track_id=t.id AND c.role IN ('artist','albumartist') AND LOWER(ca.name)=LOWER($2)) OR ((LOWER(COALESCE(a.name,'')) <> LOWER(COALESCE(t.track_artist_credit,''))
              OR (t.album_artist_credit IS NOT NULL AND LOWER(BTRIM(split_part(t.track_artist_credit, ',', 1)))=LOWER(t.album_artist_credit)
                  AND LOWER(t.album_artist_credit)<>LOWER(t.track_artist_credit)))
            AND EXISTS (SELECT 1 FROM regexp_split_to_table(t.track_artist_credit, '[,;]|[[:space:]]+(feat[.]?|ft[.]?|featuring|vs[.]?)[[:space:]]+', 'i') credit WHERE LOWER(BTRIM(credit))=LOWER($2))))
          AND t.missing_since IS NULL
        ORDER BY al.year DESC NULLS LAST, al.title ASC, t.disc_number ASC, COALESCE(t.track_number, 999) ASC, t.file_name ASC`,
-      [artistId, artist.name]
+      [artistId, artist.name, userId]
     );
 
     const trackAlbumIds = [...new Set(tracksRes.rows.map((r) => r.album_id).filter(Boolean))];
@@ -713,8 +746,12 @@ export default async function trackRoutes(fastify) {
 
     const isAll = all === 'true' || all === '1';
     const safeLimit = isAll ? 10000 : Math.min(200, Math.max(1, parseInt(limit, 10) || 50));
-    const safeOffset = isAll ? 0 : Math.max(0, parseInt(offset, 10) || 0);
+    const safeOffset = isAll ? 0 : Math.min(MAX_OFFSET, Math.max(0, parseInt(offset, 10) || 0));
     const sortDir = (order || '').toLowerCase() === 'asc' ? 'ASC' : 'DESC';
+
+    if (typeof q === 'string' && q.length > 500) {
+      return reply.status(400).send({ error: 'Search query too long' });
+    }
 
     // Tracks only
     if (type === 'tracks') {
@@ -829,9 +866,17 @@ export default async function trackRoutes(fastify) {
          FROM user_starred_artists sa
          JOIN artists a ON sa.artist_id = a.id
          LEFT JOIN (
-           SELECT artist_id, COUNT(*) as track_count
-           FROM tracks
-           WHERE artist_id IS NOT NULL AND missing_since IS NULL
+           SELECT artist_id, COUNT(DISTINCT track_id) as track_count
+           FROM (
+             SELECT t.artist_id, t.id AS track_id
+             FROM tracks t
+             WHERE t.artist_id IS NOT NULL AND t.missing_since IS NULL
+             UNION ALL
+             SELECT c.artist_id, c.track_id
+             FROM track_credits c
+             JOIN tracks t ON t.id = c.track_id
+             WHERE c.role IN ('artist', 'albumartist') AND t.missing_since IS NULL
+           ) tc
            GROUP BY artist_id
          ) ts ON ts.artist_id = a.id
          LEFT JOIN (
@@ -916,9 +961,17 @@ export default async function trackRoutes(fastify) {
          FROM user_starred_artists sa
          JOIN artists a ON sa.artist_id = a.id
          LEFT JOIN (
-           SELECT artist_id, COUNT(*) as track_count
-           FROM tracks
-           WHERE artist_id IS NOT NULL AND missing_since IS NULL
+           SELECT artist_id, COUNT(DISTINCT track_id) as track_count
+           FROM (
+             SELECT t.artist_id, t.id AS track_id
+             FROM tracks t
+             WHERE t.artist_id IS NOT NULL AND t.missing_since IS NULL
+             UNION ALL
+             SELECT c.artist_id, c.track_id
+             FROM track_credits c
+             JOIN tracks t ON t.id = c.track_id
+             WHERE c.role IN ('artist', 'albumartist') AND t.missing_since IS NULL
+           ) tc
            GROUP BY artist_id
          ) ts ON ts.artist_id = a.id
          LEFT JOIN (
@@ -1005,8 +1058,8 @@ export default async function trackRoutes(fastify) {
 
   // ---- Scrobble ----
   fastify.post('/api/scrobble/:id', { preHandler: requireAuth }, async (req, reply) => {
-    const trackId = parseInt(req.params.id, 10);
-    if (!Number.isFinite(trackId) || trackId <= 0) {
+    const trackId = parseIntParam(req.params.id, { allowZero: false });
+    if (trackId === null) {
       return reply.status(400).send({ error: 'Invalid track ID' });
     }
     const userId = req.user?.id || null;
@@ -1053,7 +1106,7 @@ export default async function trackRoutes(fastify) {
     if (!req.user?.is_admin) {
       return reply.status(403).send({ error: 'Admin access required' });
     }
-    const result = await query('DELETE FROM track_lyrics');
+    const result = await query('DELETE FROM track_lyrics WHERE NOT manual_override');
     return { cleared: result.rowCount || 0 };
   });
 
@@ -1100,11 +1153,64 @@ export default async function trackRoutes(fastify) {
     return rows[0] || null;
   }
 
+  function buildLyricsStorageFields(result) {
+    const enhancedValue =
+      typeof result.enhancedLyrics === 'string'
+        ? result.enhancedLyrics
+        : result.source === 'lrc.red'
+          ? ''
+          : null;
+    const meta = {};
+    if (result.attribution) meta.attribution = result.attribution;
+    if (Array.isArray(result.richLines) && result.richLines.length > 0) meta.richLines = result.richLines;
+    const providerMeta = Object.keys(meta).length > 0 ? JSON.stringify(meta) : null;
+    return { enhancedValue, providerMeta };
+  }
+
+  async function saveUserLyricsOverride(userId, trackId, result, { offsetMs = 0 } = {}) {
+    const { enhancedValue, providerMeta } = buildLyricsStorageFields(result);
+    const safeOffset = Number.isFinite(Number(offsetMs)) ? Math.round(Number(offsetMs)) : 0;
+    const res = await query(
+      `INSERT INTO user_track_lyrics
+         (user_id, track_id, synced, type, lyrics, enhanced_lyrics, source, provider_meta, offset_ms, manual_override, fetched_at, updated_at)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8::jsonb, $9, TRUE, NOW(), NOW())
+       ON CONFLICT (user_id, track_id) DO UPDATE SET
+         synced = EXCLUDED.synced,
+         type = EXCLUDED.type,
+         lyrics = EXCLUDED.lyrics,
+         enhanced_lyrics = EXCLUDED.enhanced_lyrics,
+         source = EXCLUDED.source,
+         provider_meta = EXCLUDED.provider_meta,
+         offset_ms = EXCLUDED.offset_ms,
+         manual_override = TRUE,
+         fetched_at = NOW(),
+         updated_at = NOW()
+       RETURNING offset_ms`,
+      [
+        userId,
+        trackId,
+        !!result.synced,
+        result.type || (result.synced ? 'line' : 'plain'),
+        result.lyrics,
+        enhancedValue,
+        result.source || 'imported',
+        providerMeta,
+        safeOffset,
+      ]
+    );
+    return Number(res.rows[0]?.offset_ms || 0) || 0;
+  }
+
   // ---- Lyrics candidate search, manual match selection, import, offset, reset ----
   fastify.get('/api/lyrics/candidates', { preHandler: requireAuth }, async (req, reply) => {
     const { id, title, artist, duration } = req.query || {};
-    let trackId = id ? parseInt(id, 10) : null;
-    if (isNaN(trackId) || trackId <= 0) trackId = null;
+    let trackId = null;
+    if (id !== undefined && id !== '') {
+      trackId = parseIntParam(id, { allowZero: false });
+      if (trackId === null) {
+        return reply.status(400).send({ error: 'Invalid track ID' });
+      }
+    }
 
     const userSources = await getUserLyricsSources(req.user?.id);
     const enabledSources = userSources.filter((s) => s.enabled).map((s) => s.id);
@@ -1136,11 +1242,11 @@ export default async function trackRoutes(fastify) {
   });
 
   fastify.post('/api/lyrics/select', { preHandler: requireAuth }, async (req, reply) => {
-    const trackId = parseInt(req.body?.trackId, 10);
+    const trackId = parseIntParam(req.body?.trackId, { allowZero: false });
     const providerId = typeof req.body?.providerId === 'string' ? req.body.providerId.trim() : '';
     const candidateId = typeof req.body?.candidateId === 'string' ? req.body.candidateId.trim() : '';
 
-    if (!Number.isInteger(trackId) || trackId <= 0 || !providerId || !candidateId || candidateId.length > 256) {
+    if (trackId === null || !providerId || !candidateId || candidateId.length > 256) {
       return reply.status(400).send({ error: 'trackId, providerId, and candidateId are required' });
     }
 
@@ -1159,19 +1265,17 @@ export default async function trackRoutes(fastify) {
       return reply.status(404).send({ error: 'Could not load lyrics for selected match' });
     }
 
-    const userSources = await getUserLyricsSources(req.user?.id);
-    const trackLyricsKey = effectiveLyricsCacheKey(row.lyrics_key, userSources);
-    const savedOffset = await saveLyricsToDb(trackId, result, trackLyricsKey, { manualOverride: true });
+    const savedOffset = await saveUserLyricsOverride(req.user.id, trackId, result, { offsetMs: 0 });
     return formatLyricsPayload(result, { offsetMs: savedOffset, manualOverride: true });
   });
 
   fastify.post('/api/lyrics/import', { preHandler: requireAuth }, async (req, reply) => {
-    const trackId = parseInt(req.body?.trackId, 10);
+    const trackId = parseIntParam(req.body?.trackId, { allowZero: false });
     const content = typeof req.body?.content === 'string' ? req.body.content : '';
     const hasOffset = req.body?.offsetMs !== undefined && req.body?.offsetMs !== null;
-    const offsetMs = hasOffset ? clampOffsetMs(req.body.offsetMs) : null;
+    const offsetMs = hasOffset ? clampOffsetMs(req.body.offsetMs) : 0;
 
-    if (!Number.isInteger(trackId) || trackId <= 0) {
+    if (trackId === null) {
       return reply.status(400).send({ error: 'Valid trackId is required' });
     }
     if (!content.trim() || Buffer.byteLength(content, 'utf8') > 512 * 1024) {
@@ -1190,45 +1294,54 @@ export default async function trackRoutes(fastify) {
       return reply.status(400).send({ error: 'Could not parse lyrics content' });
     }
 
-    const userSources = await getUserLyricsSources(req.user?.id);
-    const trackLyricsKey = effectiveLyricsCacheKey(row.lyrics_key, userSources);
-    const savedOffset = await saveLyricsToDb(trackId, parsed, trackLyricsKey, {
-      manualOverride: true,
-      ...(offsetMs !== null ? { offsetMs } : {}),
+    const savedOffset = await saveUserLyricsOverride(req.user.id, trackId, parsed, {
+      offsetMs: offsetMs ?? 0,
     });
     return formatLyricsPayload(parsed, { offsetMs: savedOffset, manualOverride: true });
   });
 
   fastify.put('/api/lyrics/offset', { preHandler: requireAuth }, async (req, reply) => {
-    const trackId = parseInt(req.body?.trackId, 10);
+    const trackId = parseIntParam(req.body?.trackId, { allowZero: false });
     const offsetMs = clampOffsetMs(req.body?.offsetMs);
-    if (!Number.isInteger(trackId) || trackId <= 0 || offsetMs === null) {
+    if (trackId === null || offsetMs === null) {
       return reply.status(400).send({ error: 'Valid trackId and offsetMs (-5000..5000) are required' });
     }
-    const res = await query(
-      'UPDATE track_lyrics SET offset_ms = $1, updated_at = NOW() WHERE track_id = $2 RETURNING offset_ms',
-      [offsetMs, trackId]
-    );
-    if (res.rowCount === 0) {
-      return reply.status(404).send({ error: 'No cached lyrics found for this track' });
+    const trackCheck = await query('SELECT id FROM tracks WHERE id = $1', [trackId]);
+    if (trackCheck.rowCount === 0) {
+      return reply.status(404).send({ error: 'Track not found' });
     }
+    // Store per-user timing offset without mutating shared track_lyrics or fetched_at (preserves Spicy Lyrics 30-day TTL).
+    const res = await query(
+      `INSERT INTO user_track_lyrics (user_id, track_id, offset_ms, manual_override, updated_at)
+       VALUES ($1, $2, $3, FALSE, NOW())
+       ON CONFLICT (user_id, track_id) DO UPDATE SET
+         offset_ms = EXCLUDED.offset_ms,
+         updated_at = NOW()
+       RETURNING offset_ms`,
+      [req.user.id, trackId, offsetMs]
+    );
     return { offsetMs: res.rows[0].offset_ms };
   });
 
   fastify.delete('/api/lyrics/override/:trackId', { preHandler: requireAuth }, async (req, reply) => {
-    const trackId = parseInt(req.params?.trackId, 10);
-    if (!Number.isInteger(trackId) || trackId <= 0) {
+    const trackId = parseIntParam(req.params?.trackId, { allowZero: false });
+    if (trackId === null) {
       return reply.status(400).send({ error: 'Valid trackId is required' });
     }
-    await query('DELETE FROM track_lyrics WHERE track_id = $1', [trackId]);
+    await query('DELETE FROM user_track_lyrics WHERE user_id = $1 AND track_id = $2', [req.user.id, trackId]);
     return { reset: true };
   });
 
-  // ---- Lyrics (Manual Override -> Cache -> User-prioritized pipeline -> Plain fallback) ----
+  // ---- Lyrics (Per-user Override -> Cache -> User-prioritized pipeline -> Plain fallback) ----
   fastify.get('/api/lyrics', { preHandler: requireAuth }, async (req, reply) => {
     const { id, title, artist, duration } = req.query || {};
-    let trackId = id ? parseInt(id, 10) : null;
-    if (isNaN(trackId) || trackId <= 0) trackId = null;
+    let trackId = null;
+    if (id !== undefined && id !== '') {
+      trackId = parseIntParam(id, { allowZero: false });
+      if (trackId === null) {
+        return reply.status(400).send({ error: 'Invalid track ID' });
+      }
+    }
 
     const userSources = await getUserLyricsSources(req.user?.id);
     const enabledSources = userSources.filter((s) => s.enabled).map((s) => s.id);
@@ -1240,9 +1353,9 @@ export default async function trackRoutes(fastify) {
     let trackDuration = duration ? parseFloat(duration) : null;
     let trackAlbum = null;
     let trackLyricsKey = null;
-    let preservedOffsetMs = 0;
+    let userOffsetMs = 0;
 
-    // 1. If trackId provided, validate track and check DB cache / pinned manual override
+    // 1. If trackId provided, validate track and check per-user manual override + shared auto-cache
     let cachedPlain = null;
     if (trackId) {
       const trackRow = await loadTrackMetaForLyrics(trackId);
@@ -1250,22 +1363,29 @@ export default async function trackRoutes(fastify) {
         return reply.status(404).send({ error: 'Track not found' });
       }
 
-      // Check pinned manual override first (survives source priority changes; only cleared on explicit reset)
-      const overrideRes = await query(
-        `SELECT synced, type, lyrics, enhanced_lyrics, source, provider_meta, offset_ms, manual_override, metadata_key, updated_at
-         FROM track_lyrics WHERE track_id = $1`,
-        [trackId]
+      const userOverrideRes = await query(
+        `SELECT synced, type, lyrics, enhanced_lyrics, source, provider_meta, offset_ms, manual_override, fetched_at, updated_at
+         FROM user_track_lyrics WHERE user_id = $1 AND track_id = $2`,
+        [req.user.id, trackId]
       );
-      const existingRow = overrideRes.rows[0] || null;
-      if (existingRow) {
-        preservedOffsetMs = Number(existingRow.offset_ms || 0) || 0;
+      const userRow = userOverrideRes.rows[0] || null;
+      if (userRow) {
+        userOffsetMs = Number(userRow.offset_ms || 0) || 0;
       }
-      if (existingRow?.manual_override) {
-        if (existingRow.source === 'spicy_lyrics' && isSpicyLyricsCacheExpired(existingRow.updated_at)) {
-          await query("DELETE FROM track_lyrics WHERE track_id = $1 AND source = 'spicy_lyrics'", [trackId]).catch(() => {});
+
+      if (userRow?.manual_override && userRow.lyrics) {
+        const fetchedTs = userRow.fetched_at || userRow.updated_at;
+        if (userRow.source === 'spicy_lyrics' && isSpicyLyricsCacheExpired(fetchedTs)) {
+          await query(
+            `UPDATE user_track_lyrics
+             SET synced = NULL, type = NULL, lyrics = NULL, enhanced_lyrics = NULL,
+                 source = NULL, provider_meta = NULL, manual_override = FALSE, fetched_at = NULL
+             WHERE user_id = $1 AND track_id = $2 AND source = 'spicy_lyrics'`,
+            [req.user.id, trackId]
+          ).catch(() => {});
         } else {
-          return formatLyricsPayload(existingRow, {
-            offsetMs: existingRow.offset_ms || 0,
+          return formatLyricsPayload(userRow, {
+            offsetMs: userOffsetMs,
             manualOverride: true,
           });
         }
@@ -1283,6 +1403,16 @@ export default async function trackRoutes(fastify) {
       trackAlbum = trackRow.album || null;
       trackLyricsKey = effectiveLyricsCacheKey(trackRow.lyrics_key, userSources);
 
+      const cacheRes = await query(
+        `SELECT synced, type, lyrics, enhanced_lyrics, source, provider_meta, offset_ms, manual_override, metadata_key, updated_at
+         FROM track_lyrics WHERE track_id = $1`,
+        [trackId]
+      );
+      let existingRow = cacheRes.rows[0] || null;
+      if (!userRow && existingRow?.offset_ms) {
+        userOffsetMs = Number(existingRow.offset_ms || 0) || 0;
+      }
+
       let cachedRow = existingRow && existingRow.metadata_key === trackLyricsKey ? existingRow : null;
       if (cachedRow?.source === 'spicy_lyrics' && isSpicyLyricsCacheExpired(cachedRow.updated_at)) {
         await query(
@@ -1292,23 +1422,20 @@ export default async function trackRoutes(fastify) {
         cachedRow = null;
       }
       if (cachedRow?.synced && enabledSet.has(cachedRow.source)) {
-        let { synced, type, lyrics, enhanced_lyrics: enhancedLyrics, source, provider_meta: providerMeta, offset_ms: offsetMs } = cachedRow;
+        let { synced, type, lyrics, enhanced_lyrics: enhancedLyrics, source, provider_meta: providerMeta } = cachedRow;
         // One-time backfill for pre-migration lrc.red rows that had word timestamps stripped.
         if (source === 'lrc.red' && enhancedLyrics === null && trackTitle) {
           const refreshed = await fetchLrcRedLyrics({
             title: trackTitle, artist: trackArtist, album: trackAlbum, duration: trackDuration,
           });
           if (refreshed) {
-            enhancedLyrics = refreshed.enhancedLyrics || '';
-            await query(
-              'UPDATE track_lyrics SET enhanced_lyrics = $1, updated_at = NOW() WHERE track_id = $2',
-              [enhancedLyrics, trackId]
-            );
+            await saveLyricsToDb(trackId, refreshed, trackLyricsKey);
+            return formatLyricsPayload(refreshed, { offsetMs: userOffsetMs, manualOverride: false });
           }
         }
         return formatLyricsPayload(
           { synced, type, lyrics, enhancedLyrics, source, provider_meta: providerMeta },
-          { offsetMs: offsetMs || 0, manualOverride: false }
+          { offsetMs: userOffsetMs, manualOverride: false }
         );
       }
       if (cachedRow?.lyrics?.trim() && enabledSet.has(cachedRow.source)) {
@@ -1342,43 +1469,30 @@ export default async function trackRoutes(fastify) {
     });
 
     if (resolved?.synced) {
-      const savedOffset = trackId
-        ? await saveLyricsToDb(trackId, resolved, trackLyricsKey)
-        : preservedOffsetMs;
-      return formatLyricsPayload(resolved, { offsetMs: savedOffset, manualOverride: false });
+      if (trackId) {
+        await saveLyricsToDb(trackId, resolved, trackLyricsKey);
+      }
+      return formatLyricsPayload(resolved, { offsetMs: userOffsetMs, manualOverride: false });
     }
 
     // Fall back to the highest-priority plain lyrics (or cached plain).
     const bestPlain = resolved || cachedPlain;
     if (bestPlain) {
-      let savedOffset = preservedOffsetMs;
       if (trackId && bestPlain !== cachedPlain) {
-        savedOffset = await saveLyricsToDb(trackId, bestPlain, trackLyricsKey);
+        await saveLyricsToDb(trackId, bestPlain, trackLyricsKey);
       }
-      return formatLyricsPayload(bestPlain, { offsetMs: savedOffset, manualOverride: false });
+      return formatLyricsPayload(bestPlain, { offsetMs: userOffsetMs, manualOverride: false });
     }
 
     return reply.status(404).send({ error: 'Lyrics not found' });
   });
 
-  async function saveLyricsToDb(trackId, result, metadataKey, { manualOverride = false, offsetMs = undefined } = {}) {
+  async function saveLyricsToDb(trackId, result, metadataKey) {
     try {
-      const enhancedValue =
-        typeof result.enhancedLyrics === 'string'
-          ? result.enhancedLyrics
-          : result.source === 'lrc.red'
-            ? ''
-            : null;
-      const meta = {};
-      if (result.attribution) meta.attribution = result.attribution;
-      if (Array.isArray(result.richLines) && result.richLines.length > 0) meta.richLines = result.richLines;
-      const providerMeta = Object.keys(meta).length > 0 ? JSON.stringify(meta) : null;
-      const hasExplicitOffset = offsetMs !== undefined && offsetMs !== null;
-      const offsetParam = hasExplicitOffset ? offsetMs : 0;
-
-      const res = await query(
+      const { enhancedValue, providerMeta } = buildLyricsStorageFields(result);
+      await query(
         `INSERT INTO track_lyrics (track_id, synced, type, lyrics, enhanced_lyrics, source, provider_meta, metadata_key, offset_ms, manual_override, updated_at)
-         VALUES ($1, $2, $3, $4, $5, $6, $7::jsonb, $8, $9, $10, NOW())
+         VALUES ($1, $2, $3, $4, $5, $6, $7::jsonb, $8, 0, FALSE, NOW())
          ON CONFLICT (track_id) DO UPDATE SET
            synced = EXCLUDED.synced,
            type = EXCLUDED.type,
@@ -1387,10 +1501,8 @@ export default async function trackRoutes(fastify) {
            source = EXCLUDED.source,
            provider_meta = EXCLUDED.provider_meta,
            metadata_key = EXCLUDED.metadata_key,
-           offset_ms = CASE WHEN $11 THEN EXCLUDED.offset_ms ELSE track_lyrics.offset_ms END,
-           manual_override = EXCLUDED.manual_override,
            updated_at = NOW()
-         RETURNING offset_ms`,
+         WHERE NOT track_lyrics.manual_override`,
         [
           trackId,
           !!result.synced,
@@ -1400,14 +1512,8 @@ export default async function trackRoutes(fastify) {
           result.source || 'lrclib',
           providerMeta,
           metadataKey,
-          offsetParam,
-          Boolean(manualOverride),
-          hasExplicitOffset,
         ]
       );
-      return Number(res.rows[0]?.offset_ms || 0) || 0;
-    } catch {
-      return Number(offsetMs || 0) || 0;
-    }
+    } catch {}
   }
 }

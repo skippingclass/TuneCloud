@@ -3,7 +3,7 @@ import { extractAllMissingCovers } from '../cover.js';
 import { requireAdmin, requireAuth } from '../auth.js';
 import { recordScan } from '../metrics.js';
 import { query } from '../db.js';
-import { isWithinRoot } from '../paths.js';
+import { isWithinRoot, parseIntParam } from '../paths.js';
 import {
   isFullJobActive,
   tryStartFullJob,
@@ -107,12 +107,12 @@ export function getScanState() {
   return { isScanning: isFullJobActive(), lastResult, lastScanAt, progress: scanProgress };
 }
 
-export function startScanInBackground({ full = false, reextractCovers = false } = {}) {
+export function startScanInBackground({ full = false, reextractCovers = undefined } = {}) {
   const musicDir = process.env.MUSIC_DIR;
   if (!musicDir || !tryStartFullJob('scan')) return false;
 
   scanProgress = createListingProgress(full);
-  const covers = reextractCovers || full;
+  const covers = reextractCovers !== undefined ? Boolean(reextractCovers) : Boolean(full);
 
   (async () => {
     let completed = false;
@@ -207,12 +207,17 @@ export default async function scanRoutes(fastify) {
     const rawAlbumIds = req.body?.albumIds ?? req.query?.albumIds;
     let albumIds = null;
     if (rawAlbumIds) {
-      albumIds = Array.isArray(rawAlbumIds)
-        ? rawAlbumIds.map(Number).filter(Number.isFinite)
-        : String(rawAlbumIds).split(',').map((s) => Number(s.trim())).filter(Number.isFinite);
+      const rawList = Array.isArray(rawAlbumIds) ? rawAlbumIds : String(rawAlbumIds).split(',');
+      albumIds = rawList
+        .map((v) => parseIntParam(String(v).trim(), { allowZero: false }))
+        .filter((v) => v !== null);
     } else if (rawAlbumId != null) {
-      const parsed = Number(rawAlbumId);
-      if (Number.isFinite(parsed)) albumIds = [parsed];
+      const parsed = parseIntParam(rawAlbumId, { allowZero: false });
+      if (parsed === null) {
+        endFullJob('covers');
+        return reply.status(400).send({ error: 'Invalid albumId' });
+      }
+      albumIds = [parsed];
     }
 
     const force = req.body?.force !== false && req.query?.force !== 'false';

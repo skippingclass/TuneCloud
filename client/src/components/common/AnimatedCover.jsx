@@ -20,13 +20,11 @@ export function AnimatedCover({
   const allowMotion = enabled && (themeCtx ? themeCtx.animatedCovers : true);
   const { videoUrl, isTall } = useMotionCover(albumId, { variant, enabled: allowMotion });
   const videoRef = useRef(null);
-  const [videoReady, setVideoReady] = useState(false);
-  const [videoFailed, setVideoFailed] = useState(false);
+  const [readyUrl, setReadyUrl] = useState(null);
+  const [failedUrl, setFailedUrl] = useState(null);
 
-  useEffect(() => {
-    setVideoReady(false);
-    setVideoFailed(false);
-  }, [videoUrl]);
+  const videoReady = Boolean(videoUrl && readyUrl === videoUrl);
+  const videoFailed = Boolean(videoUrl && failedUrl === videoUrl);
 
   useEffect(() => {
     onVideoStateChange?.({ active: Boolean(videoUrl && videoReady && !videoFailed), isTall });
@@ -49,6 +47,7 @@ export function AnimatedCover({
     document.addEventListener('visibilitychange', syncPlayback);
     return () => {
       document.removeEventListener('visibilitychange', syncPlayback);
+      try { video.pause?.(); } catch {}
     };
   }, [videoUrl, paused, videoFailed]);
 
@@ -78,15 +77,15 @@ export function AnimatedCover({
           aria-hidden="true"
           tabIndex={-1}
           onCanPlay={() => {
-            setVideoReady(true);
+            setReadyUrl(videoUrl);
             if (!paused && (typeof document === 'undefined' || document.visibilityState !== 'hidden')) {
               videoRef.current?.play?.().catch(() => {});
             }
           }}
-          onPlaying={() => setVideoReady(true)}
+          onPlaying={() => setReadyUrl(videoUrl)}
           onError={() => {
-            setVideoFailed(true);
-            setVideoReady(false);
+            setFailedUrl(videoUrl);
+            setReadyUrl(null);
           }}
           className={`animated-cover-video ${videoReady ? 'is-visible' : ''} ${videoClassName}`}
         />

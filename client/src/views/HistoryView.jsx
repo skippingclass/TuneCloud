@@ -18,7 +18,13 @@ export function HistoryView({ user, onGoToAlbum, onGoToArtist, onAddToPlaylist, 
     api
       .history({ limit: 50, offset: page * 50 }, { signal: controller.signal })
       .then((result) => {
-        if (!controller.signal.aborted) setData(result);
+        if (!controller.signal.aborted) {
+          const list = Array.isArray(result?.tracks) ? result.tracks : [];
+          setData({
+            tracks: list,
+            total: typeof result?.total === 'number' ? result.total : list.length,
+          });
+        }
       })
       .catch((err) => {
         if (err.name !== 'AbortError' && !controller.signal.aborted) setError(true);
@@ -59,6 +65,18 @@ export function HistoryView({ user, onGoToAlbum, onGoToArtist, onAddToPlaylist, 
           </button>
         </div>
       </div>
+      {!loading && error && (
+        <div role="alert" className="py-20 text-center text-surface-400 space-y-3">
+          <p className="text-sm font-semibold text-white">Unable to load listening history</p>
+          <button
+            type="button"
+            onClick={() => setRetry((v) => v + 1)}
+            className="btn-glass px-4 py-2 text-xs"
+          >
+            Retry
+          </button>
+        </div>
+      )}
       {!loading && !error && data.total === 0 && (
         <div className="py-20 text-center text-surface-500">
           <Clock3 className="w-8 h-8 mx-auto mb-3" />
@@ -93,7 +111,10 @@ export function HistoryView({ user, onGoToAlbum, onGoToArtist, onAddToPlaylist, 
                       isPlaying={currentTrack?.id === track.id && activeHistoryId === track.history_id}
                       isCurrentTrack={currentTrack?.id === track.id && activeHistoryId === track.history_id}
                       user={user}
-                      onPlay={(t) => playTrack(t, data.tracks)}
+                      onPlay={(t) => {
+                        const playable = data.tracks.filter((tr) => tr.available !== false);
+                        playTrack(t, playable.length > 0 ? playable : [t]);
+                      }}
                       onGoToAlbum={onGoToAlbum}
                       onGoToArtist={onGoToArtist}
                       onAddToPlaylist={onAddToPlaylist}

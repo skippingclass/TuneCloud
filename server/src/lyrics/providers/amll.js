@@ -20,9 +20,11 @@ function extractAmllTitle(item) {
 }
 
 function extractAmllDurationMs(item) {
-  const d = Number(item?.duration ?? item?.durationMs ?? 0);
+  const msVal = Number(item?.durationMs || 0);
+  if (Number.isFinite(msVal) && msVal > 0) return Math.round(msVal);
+  const d = Number(item?.duration || 0);
   if (!Number.isFinite(d) || d <= 0) return 0;
-  return d > 10000 ? Math.round(d) : Math.round(d * 1000);
+  return d > 3600 ? Math.round(d) : Math.round(d * 1000);
 }
 
 async function fetchAmllTtml(queryParam, durationMs, opts = {}) {

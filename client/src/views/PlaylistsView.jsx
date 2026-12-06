@@ -83,9 +83,12 @@ export function PlaylistsView({ onPlaylistClick, user }) {
   const mountedRef = useRef(true);
   const loadAbortRef = useRef(null);
 
-  useEffect(() => () => {
-    mountedRef.current = false;
-    loadAbortRef.current?.abort();
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      loadAbortRef.current?.abort();
+    };
   }, []);
 
   const loadPlaylists = useCallback(async () => {
@@ -111,15 +114,38 @@ export function PlaylistsView({ onPlaylistClick, user }) {
     return () => loadAbortRef.current?.abort();
   }, [loadPlaylists]);
 
+  useEffect(() => {
+    if (menuOpenId == null) return undefined;
+    const handlePointerDown = (e) => {
+      if (!e.target?.closest?.('[data-playlist-menu]')) {
+        setMenuOpenId(null);
+      }
+    };
+    const handleKeyDown = (e) => {
+      if (e.key === 'Escape') setMenuOpenId(null);
+    };
+    document.addEventListener('mousedown', handlePointerDown);
+    document.addEventListener('touchstart', handlePointerDown);
+    window.addEventListener('keydown', handleKeyDown);
+    return () => {
+      document.removeEventListener('mousedown', handlePointerDown);
+      document.removeEventListener('touchstart', handlePointerDown);
+      window.removeEventListener('keydown', handleKeyDown);
+    };
+  }, [menuOpenId]);
+
   const handlePlayPlaylist = async (e, playlist) => {
     e.stopPropagation();
     try {
       const data = await api.playlist(playlist.id);
-      if (data.tracks && data.tracks.length > 0) {
-        playTrack(data.tracks[0], data.tracks);
+      const tracks = (Array.isArray(data?.tracks) ? data.tracks : []).filter(
+        (t) => t.available !== false,
+      );
+      if (tracks.length > 0) {
+        playTrack(tracks[0], tracks);
         toast(`Playing "${playlist.name}"`, 'success');
       } else {
-        toast('This playlist is empty', 'info');
+        toast('This playlist has no available tracks', 'info');
       }
     } catch (err) {
       toast(`Failed to play: ${err.message}`, 'error');
@@ -281,6 +307,7 @@ export function PlaylistsView({ onPlaylistClick, user }) {
                 {/* Options menu button */}
                 {canManage && (
                   <div
+                    data-playlist-menu
                     className="absolute top-2 right-2"
                     onClick={(e) => e.stopPropagation()}
                   >

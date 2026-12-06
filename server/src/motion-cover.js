@@ -12,6 +12,8 @@ const FETCH_TIMEOUT_MS = 10_000;
 const DOWNLOAD_TIMEOUT_MS = 25_000;
 const MISS_TTL_MS = 30 * 24 * 60 * 60 * 1000;
 const MAX_MP4_BYTES = 25 * 1024 * 1024;
+const MAX_TEXT_BYTES = 8 * 1024 * 1024;
+const MAX_REDIRECTS = 5;
 const MAX_ALBUM_PAGES_PER_LOOKUP = 5;
 
 const EDITION_RE =
@@ -20,8 +22,10 @@ const EDITION_RE =
 const FORMAT_NOISE_RE =
   /\s*(?:-\s*(?:single|ep)|[(\[]\s*(?:explicit|clean|standard|standard\s+edition|apple\s+music\s+edition|mastered\s+for\s+itunes)\s*[)\]])\s*$/i;
 const AMBIENT_VIDEO_RE = /<amp-ambient-video[^>]+src="([^"]+\.m3u8)"/i;
-const SQUARE_JSON_RE = /"(?:motionSquareVideo1x1|motionDetailSquare)"\s*:\s*\{.{0,3000}?"video"\s*:\s*"([^"]+\.m3u8)"/s;
-const TALL_VIDEO_RE = /"motionDetailTall"\s*:\s*\{.{0,3000}?"video"\s*:\s*"([^"]+\.m3u8)"/s;
+// Keep JSON object matching scoped within the enclosing object (up to 1 nested brace level) so it cannot bleed into sibling fields.
+const SHALLOW_OBJ_BODY = '(?:[^{}]|\\{[^{}]*\\}){0,3000}?';
+const SQUARE_JSON_RE = new RegExp(`"(?:motionSquareVideo1x1|motionDetailSquare)"\\s*:\\s*\\{${SHALLOW_OBJ_BODY}"video"\\s*:\\s*"([^"]+\\.m3u8)"`, 's');
+const TALL_VIDEO_RE = new RegExp(`"motionDetailTall"\\s*:\\s*\\{${SHALLOW_OBJ_BODY}"video"\\s*:\\s*"([^"]+\\.m3u8)"`, 's');
 const ALBUM_LINK_RE = /music\.apple\.com\/[a-z]{2}\/album\/[^/"?]+\/(\d+)/g;
 
 const inFlightLookups = new Map();
@@ -199,6 +203,10 @@ export function parseMasterPlaylist(m3u8Text, baseUrl) {
     for (let j = i + 1; j < lines.length; j++) {
       const next = lines[j].trim();
       if (!next) continue;
+      if (next.startsWith('#EXT-X-STREAM-INF:')) {
+        i = j - 1;
+        break;
+      }
       if (next.startsWith('#')) continue;
       uriLine = next;
       i = j;
@@ -285,25 +293,78 @@ export function extractMp4FromVariantPlaylist(m3u8Text, baseUrl) {
   return null;
 }
 
-async function fetchText(url, fetchImpl = fetch) {
-  if (!isSafeAppleMediaUrl(url)) {
-    throw new Error('Disallowed external URL');
+async function fetchSafeApple(url, { headers, timeoutMs }, fetchImpl = fetch) {
+  let currentUrl = url;
+  for (let hop = 0; hop <= MAX_REDIRECTS; hop++) {
+    if (!isSafeAppleMediaUrl(currentUrl)) {
+      throw new Error('Disallowed external URL');
+    }
+    const res = await fetchImpl(currentUrl, {
+      headers,
+      redirect: 'manual',
+      signal: AbortSignal.timeout(timeoutMs),
+    });
+    if (res.status >= 300 && res.status < 400) {
+      const loc = res.headers?.get?.('location');
+      res.body?.cancel?.().catch?.(() => {});
+      if (!loc || hop === MAX_REDIRECTS) {
+        throw new Error('Invalid or excessive redirects');
+      }
+      currentUrl = new URL(loc, currentUrl).toString();
+      if (!isSafeAppleMediaUrl(currentUrl)) {
+        throw new Error('Disallowed redirect URL');
+      }
+      continue;
+    }
+    if (res.url && !isSafeAppleMediaUrl(res.url)) {
+      res.body?.cancel?.().catch?.(() => {});
+      throw new Error('Disallowed redirect URL');
+    }
+    return res;
   }
-  const res = await fetchImpl(url, {
-    headers: {
-      'User-Agent': BROWSER_UA,
-      'Accept-Language': 'en-US,en;q=0.9',
+  throw new Error('Excessive redirects');
+}
+
+async function fetchText(url, fetchImpl = fetch) {
+  const res = await fetchSafeApple(
+    url,
+    {
+      headers: {
+        'User-Agent': BROWSER_UA,
+        'Accept-Language': 'en-US,en;q=0.9',
+      },
+      timeoutMs: FETCH_TIMEOUT_MS,
     },
-    redirect: 'follow',
-    signal: AbortSignal.timeout(FETCH_TIMEOUT_MS),
-  });
+    fetchImpl
+  );
   if (!res.ok) {
+    res.body?.cancel?.().catch?.(() => {});
     throw new Error(`HTTP ${res.status}`);
   }
-  if (res.url && !isSafeAppleMediaUrl(res.url)) {
-    throw new Error('Disallowed redirect URL');
+  const contentLength = Number(res.headers?.get?.('content-length') || 0);
+  if (contentLength > MAX_TEXT_BYTES) {
+    res.body?.cancel?.().catch?.(() => {});
+    throw new Error(`Text response exceeds limit (${contentLength} bytes)`);
   }
-  return res.text();
+  if (!res.body) {
+    const text = await res.text();
+    if (Buffer.byteLength(text, 'utf8') > MAX_TEXT_BYTES) {
+      throw new Error('Text response exceeded maximum allowed size');
+    }
+    return text;
+  }
+  const chunks = [];
+  let total = 0;
+  for await (const chunk of res.body) {
+    const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+    total += buf.length;
+    if (total > MAX_TEXT_BYTES) {
+      res.body?.cancel?.().catch?.(() => {});
+      throw new Error('Text response exceeded maximum allowed size');
+    }
+    chunks.push(buf);
+  }
+  return Buffer.concat(chunks).toString('utf8');
 }
 
 async function searchAppleMusicForAlbum({ artist, album, sampleTrack }, fetchImpl = fetch) {
@@ -435,34 +496,50 @@ async function downloadMp4ToCache(mp4Url, targetFilename, fetchImpl = fetch) {
     `.${targetFilename}.${process.pid}.${Date.now()}.${Math.random().toString(36).slice(2, 8)}.tmp`
   );
 
-  const res = await fetchImpl(mp4Url, {
-    headers: { 'User-Agent': BROWSER_UA },
-    redirect: 'follow',
-    signal: AbortSignal.timeout(DOWNLOAD_TIMEOUT_MS),
-  });
+  const res = await fetchSafeApple(
+    mp4Url,
+    {
+      headers: { 'User-Agent': BROWSER_UA },
+      timeoutMs: DOWNLOAD_TIMEOUT_MS,
+    },
+    fetchImpl
+  );
 
   if (!res.ok || !res.body) {
+    res.body?.cancel?.().catch?.(() => {});
     throw new Error(`MP4 download failed: HTTP ${res.status}`);
   }
-  if (res.url && !isSafeAppleMediaUrl(res.url)) {
-    throw new Error('Disallowed MP4 redirect URL');
-  }
 
-  const contentLength = Number(res.headers.get('content-length') || 0);
+  const contentLength = Number(res.headers?.get?.('content-length') || 0);
   if (contentLength > MAX_MP4_BYTES) {
+    res.body?.cancel?.().catch?.(() => {});
     throw new Error(`MP4 exceeds limit (${contentLength} bytes)`);
   }
 
   const writer = fs.createWriteStream(tmpPath);
+  let writeError = null;
+  let pendingReject = null;
+  const onWriterError = (err) => {
+    writeError = err;
+    if (pendingReject) {
+      const reject = pendingReject;
+      pendingReject = null;
+      reject(err);
+    }
+  };
+  writer.on('error', onWriterError);
+
   let totalBytes = 0;
   const headerChunks = [];
   let headerBytes = 0;
 
   try {
     for await (const chunk of res.body) {
+      if (writeError) throw writeError;
       const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
       totalBytes += buf.length;
       if (totalBytes > MAX_MP4_BYTES) {
+        res.body?.cancel?.().catch?.(() => {});
         throw new Error('MP4 exceeded maximum allowed size');
       }
       if (headerBytes < 16) {
@@ -471,14 +548,40 @@ async function downloadMp4ToCache(mp4Url, targetFilename, fetchImpl = fetch) {
       }
       if (!writer.write(buf)) {
         await new Promise((resolve, reject) => {
-          writer.once('drain', resolve);
-          writer.once('error', reject);
+          if (writeError) {
+            reject(writeError);
+            return;
+          }
+          const onDrain = () => {
+            pendingReject = null;
+            resolve();
+          };
+          pendingReject = (err) => {
+            writer.off('drain', onDrain);
+            reject(err);
+          };
+          writer.once('drain', onDrain);
         });
       }
     }
 
+    if (writeError) throw writeError;
+
     await new Promise((resolve, reject) => {
-      writer.end((err) => (err ? reject(err) : resolve()));
+      if (writeError) {
+        reject(writeError);
+        return;
+      }
+      const onFinish = () => {
+        pendingReject = null;
+        resolve();
+      };
+      pendingReject = (err) => {
+        writer.off('finish', onFinish);
+        reject(err);
+      };
+      writer.once('finish', onFinish);
+      writer.end();
     });
 
     const head = Buffer.concat(headerChunks).subarray(0, 16);
@@ -489,9 +592,12 @@ async function downloadMp4ToCache(mp4Url, targetFilename, fetchImpl = fetch) {
     await fsp.rename(tmpPath, finalPath);
     return finalPath;
   } catch (err) {
+    res.body?.cancel?.().catch?.(() => {});
     writer.destroy();
     await fsp.unlink(tmpPath).catch(() => {});
     throw err;
+  } finally {
+    writer.off('error', onWriterError);
   }
 }
 
@@ -572,9 +678,20 @@ async function getAlbumLookupMetadata(albumId) {
   return rows[0] || null;
 }
 
-async function lookupAndPersistAlbum(albumId, { fetchImpl = fetch, force = false } = {}) {
-  if (inFlightLookups.has(albumId)) {
-    return inFlightLookups.get(albumId);
+async function unlinkMotionFileSafe(filename) {
+  if (!filename || path.basename(filename) !== filename || !filename.endsWith('.mp4')) return;
+  const fullPath = path.join(getMotionCoversDir(), filename);
+  await fsp.unlink(fullPath).catch(() => {});
+}
+
+async function lookupAndPersistAlbum(albumId, { fetchImpl = fetch, force = false, allowExternal = true } = {}) {
+  const existingInFlight = inFlightLookups.get(albumId);
+  if (existingInFlight) {
+    if (!force || existingInFlight.force) {
+      return existingInFlight.promise;
+    }
+    // Wait for non-forced lookup to settle before executing a forced refresh.
+    await existingInFlight.promise.catch(() => {});
   }
 
   const promise = (async () => {
@@ -598,7 +715,7 @@ async function lookupAndPersistAlbum(albumId, { fetchImpl = fetch, force = false
       }
     }
 
-    if (process.env.MOTION_COVER_LOOKUP === 'false') {
+    if (!allowExternal || process.env.MOTION_COVER_LOOKUP === 'false') {
       return cached || { album_id: albumId, status: 'miss', square_m3u8: null, tall_m3u8: null };
     }
 
@@ -619,29 +736,46 @@ async function lookupAndPersistAlbum(albumId, { fetchImpl = fetch, force = false
 
     if (!result.found) {
       await query(
-        `INSERT INTO album_motion_covers (album_id, status, checked_at, updated_at)
-         VALUES ($1, 'miss', NOW(), NOW())
+        `INSERT INTO album_motion_covers (album_id, status, apple_album_id, square_m3u8, tall_m3u8, square_file, tall_file, checked_at, updated_at)
+         VALUES ($1, 'miss', NULL, NULL, NULL, NULL, NULL, NOW(), NOW())
          ON CONFLICT (album_id) DO UPDATE SET
            status = 'miss',
+           apple_album_id = NULL,
+           square_m3u8 = NULL,
+           tall_m3u8 = NULL,
+           square_file = NULL,
+           tall_file = NULL,
            checked_at = NOW(),
            updated_at = NOW()`,
         [albumId]
       );
-      return { album_id: albumId, status: 'miss', square_m3u8: null, tall_m3u8: null };
+      if (cached?.square_file) await unlinkMotionFileSafe(cached.square_file);
+      if (cached?.tall_file) await unlinkMotionFileSafe(cached.tall_file);
+      return { album_id: albumId, status: 'miss', square_m3u8: null, tall_m3u8: null, square_file: null, tall_file: null };
     }
 
+    const squareChanged = cached && (cached.apple_album_id !== result.appleAlbumId || cached.square_m3u8 !== result.squareM3u8);
+    const tallChanged = cached && (cached.apple_album_id !== result.appleAlbumId || cached.tall_m3u8 !== result.tallM3u8);
+    const nextSquareFile = squareChanged ? null : (cached?.square_file || null);
+    const nextTallFile = tallChanged ? null : (cached?.tall_file || null);
+
     await query(
-      `INSERT INTO album_motion_covers (album_id, status, apple_album_id, square_m3u8, tall_m3u8, checked_at, updated_at)
-       VALUES ($1, 'ready', $2, $3, $4, NOW(), NOW())
+      `INSERT INTO album_motion_covers (album_id, status, apple_album_id, square_m3u8, tall_m3u8, square_file, tall_file, checked_at, updated_at)
+       VALUES ($1, 'ready', $2, $3, $4, $5, $6, NOW(), NOW())
        ON CONFLICT (album_id) DO UPDATE SET
          status = 'ready',
          apple_album_id = EXCLUDED.apple_album_id,
          square_m3u8 = EXCLUDED.square_m3u8,
          tall_m3u8 = EXCLUDED.tall_m3u8,
+         square_file = EXCLUDED.square_file,
+         tall_file = EXCLUDED.tall_file,
          checked_at = NOW(),
          updated_at = NOW()`,
-      [albumId, result.appleAlbumId, result.squareM3u8, result.tallM3u8]
+      [albumId, result.appleAlbumId, result.squareM3u8, result.tallM3u8, nextSquareFile, nextTallFile]
     );
+
+    if (squareChanged && cached?.square_file) await unlinkMotionFileSafe(cached.square_file);
+    if (tallChanged && cached?.tall_file) await unlinkMotionFileSafe(cached.tall_file);
 
     return {
       album_id: albumId,
@@ -649,16 +783,19 @@ async function lookupAndPersistAlbum(albumId, { fetchImpl = fetch, force = false
       apple_album_id: result.appleAlbumId,
       square_m3u8: result.squareM3u8,
       tall_m3u8: result.tallM3u8,
-      square_file: cached?.square_file || null,
-      tall_file: cached?.tall_file || null,
+      square_file: nextSquareFile,
+      tall_file: nextTallFile,
     };
   })();
 
-  inFlightLookups.set(albumId, promise);
+  const entry = { promise, force: Boolean(force) };
+  inFlightLookups.set(albumId, entry);
   try {
     return await promise;
   } finally {
-    inFlightLookups.delete(albumId);
+    if (inFlightLookups.get(albumId) === entry) {
+      inFlightLookups.delete(albumId);
+    }
   }
 }
 
@@ -666,28 +803,34 @@ async function lookupAndPersistAlbum(albumId, { fetchImpl = fetch, force = false
  * Returns metadata about whether an album has a cached/available Apple Music animated cover.
  * Ensures the primary square MP4 is cached on disk when found so playback starts cleanly.
  */
-export async function getAlbumMotionMeta(albumId, { fetchImpl = fetch, refresh = false } = {}) {
+export async function getAlbumMotionMeta(albumId, { fetchImpl = fetch, refresh = false, allowExternal = true } = {}) {
   const id = Number(albumId);
   if (!Number.isSafeInteger(id) || id <= 0) {
     return { available: false, squareUrl: null, tallUrl: null };
   }
 
-  const record = await lookupAndPersistAlbum(id, { fetchImpl, force: refresh });
+  const record = await lookupAndPersistAlbum(id, { fetchImpl, force: refresh, allowExternal });
   if (!record || record.status !== 'ready') {
     return { available: false, squareUrl: null, tallUrl: null };
   }
 
   let hasSquare = false;
   if (record.square_m3u8) {
-    try {
-      const cached = await ensureVariantCached(id, 'square', record.square_m3u8, record.square_file, fetchImpl);
-      hasSquare = Boolean(cached?.filePath);
-    } catch {
-      hasSquare = false;
+    if (allowExternal) {
+      try {
+        const cached = await ensureVariantCached(id, 'square', record.square_m3u8, record.square_file, fetchImpl);
+        hasSquare = Boolean(cached?.filePath);
+      } catch {
+        hasSquare = false;
+      }
+    } else if (record.square_file) {
+      hasSquare = Boolean(await resolveCachedMotionFile(record.square_file));
     }
   }
 
-  const hasTall = Boolean(record.tall_m3u8);
+  const hasTall = allowExternal
+    ? Boolean(record.tall_m3u8)
+    : Boolean(record.tall_file && (await resolveCachedMotionFile(record.tall_file)));
   if (!hasSquare && !hasTall) {
     return { available: false, squareUrl: null, tallUrl: null };
   }
@@ -701,24 +844,26 @@ export async function getAlbumMotionMeta(albumId, { fetchImpl = fetch, refresh =
 
 /**
  * Resolves the local cached MP4 file for an album's animated cover (`square` or `tall`).
- * Lazily downloads & caches the requested variant on first access.
+ * Lazily downloads & caches the requested variant on first access when allowed.
  */
-export async function resolveAlbumMotionFile(albumId, { variant = 'square', fetchImpl = fetch } = {}) {
+export async function resolveAlbumMotionFile(albumId, { variant = 'square', fetchImpl = fetch, allowExternal = true } = {}) {
   const id = Number(albumId);
   if (!Number.isSafeInteger(id) || id <= 0) return null;
   const safeVariant = variant === 'tall' ? 'tall' : 'square';
 
-  const record = await lookupAndPersistAlbum(id, { fetchImpl });
+  const record = await lookupAndPersistAlbum(id, { fetchImpl, allowExternal });
   if (!record || record.status !== 'ready') return null;
 
   const m3u8Url = safeVariant === 'tall'
     ? (record.tall_m3u8 || record.square_m3u8)
     : (record.square_m3u8 || record.tall_m3u8);
-  const actualVariant = safeVariant === 'tall' && record.tall_m3u8 ? 'tall' : 'square';
+  const actualVariant = (safeVariant === 'tall' && record.tall_m3u8) || !record.square_m3u8 ? 'tall' : 'square';
   const existingFile = actualVariant === 'tall' ? record.tall_file : record.square_file;
 
   if (!m3u8Url) return null;
 
+  // If the album is already marked 'ready' in DB (discovered by an authenticated request),
+  // allow serving/caching its persisted Apple m3u8 even from unauthenticated <video> tags.
   try {
     const cached = await ensureVariantCached(id, actualVariant, m3u8Url, existingFile, fetchImpl);
     return cached?.filePath || null;

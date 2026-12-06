@@ -63,7 +63,10 @@ function AlbumShelf({ albums, minimum = 6, onAlbumClick, onArtistClick, onPlay }
 }
 
 export function HomeView({ onAlbumClick, onArtistClick, onNavigate }) {
-  const [albums, setAlbums] = useState([]);
+  const [recentAlbums, setRecentAlbums] = useState([]);
+  const [addedAlbums, setAddedAlbums] = useState([]);
+  const [popularAlbums, setPopularAlbums] = useState([]);
+  const [unplayedAlbums, setUnplayedAlbums] = useState([]);
   const [genres, setGenres] = useState([]);
   const [topTracks, setTopTracks] = useState([]);
   const [loading, setLoading] = useState(true);
@@ -75,21 +78,26 @@ export function HomeView({ onAlbumClick, onArtistClick, onNavigate }) {
   useEffect(() => {
     const controller = new AbortController();
     const opts = { signal: controller.signal };
+    const extractAlbums = (res) => (Array.isArray(res) ? res : res?.albums || []);
     setLoading(true);
     Promise.all([
-      api.albums({ limit: 100 }, opts).catch(() => []),
+      api.albums({ sort: "recent", limit: 24 }, opts).catch(() => []),
+      api.albums({ sort: "created_at", order: "desc", limit: 24 }, opts).catch(() => []),
+      api.albums({ sort: "play_count", order: "desc", limit: 24 }, opts).catch(() => []),
+      api.albums({ sort: "play_count", order: "asc", limit: 36 }, opts).catch(() => []),
       api.genres(opts).catch(() => []),
       api
         .tracks({ sort: "play_count", order: "desc", limit: 8 }, opts)
         .catch(() => ({ tracks: [] })),
     ])
-      .then(([allAlbums, allGenres, tracksRes]) => {
+      .then(([recentRes, addedRes, popularRes, unplayedRes, allGenres, tracksRes]) => {
         if (controller.signal.aborted) return;
-        setAlbums(
-          Array.isArray(allAlbums) ? allAlbums : allAlbums?.albums || [],
-        );
-        setGenres(allGenres);
-        const tracks = tracksRes?.tracks || [];
+        setRecentAlbums(extractAlbums(recentRes));
+        setAddedAlbums(extractAlbums(addedRes));
+        setPopularAlbums(extractAlbums(popularRes));
+        setUnplayedAlbums(extractAlbums(unplayedRes));
+        setGenres(Array.isArray(allGenres) ? allGenres : []);
+        const tracks = Array.isArray(tracksRes?.tracks) ? tracksRes.tracks : [];
         setTopTracks(tracks);
       })
       .finally(() => {
@@ -99,11 +107,24 @@ export function HomeView({ onAlbumClick, onArtistClick, onNavigate }) {
     return () => controller.abort();
   }, []);
 
+  const allAlbumsPool = useMemo(() => {
+    const map = new Map();
+    for (const list of [recentAlbums, popularAlbums, addedAlbums, unplayedAlbums]) {
+      for (const al of list) {
+        if (al?.id != null && !map.has(al.id)) {
+          map.set(al.id, al);
+        }
+      }
+    }
+    return [...map.values()];
+  }, [recentAlbums, popularAlbums, addedAlbums, unplayedAlbums]);
+
   const handlePlayAlbum = useCallback(
     async (album, shouldShuffle = false) => {
       try {
         const rawTracks = await api.album(album.id);
-        const tracks = (rawTracks || []).filter((t) => t.available !== false);
+        const listRaw = Array.isArray(rawTracks) ? rawTracks : rawTracks?.tracks || [];
+        const tracks = listRaw.filter((t) => t.available !== false);
         if (tracks.length > 0) {
           const list = shouldShuffle
             ? shuffleTracks(tracks)
@@ -143,8 +164,8 @@ export function HomeView({ onAlbumClick, onArtistClick, onNavigate }) {
 
   // 1. Top Spotify 2x4 "On Repeat" Quick Grid
   const onRepeatItems = useMemo(() => {
-    // Sort albums by last_played_at or play_count
-    const sortedAlbums = [...albums].sort((a, b) => {
+    const source = recentAlbums.length > 0 ? recentAlbums : allAlbumsPool;
+    const sortedAlbums = [...source].sort((a, b) => {
       const aPlayed = a.last_played_at
         ? new Date(a.last_played_at).getTime()
         : 0;
@@ -184,7 +205,7 @@ export function HomeView({ onAlbumClick, onArtistClick, onNavigate }) {
     }
 
     return items;
-  }, [albums, topTracks]);
+  }, [recentAlbums, allAlbumsPool, topTracks]);
 
   const handleItemClick = (item) => {
     if (item.type === "album") {
@@ -204,13 +225,14 @@ export function HomeView({ onAlbumClick, onArtistClick, onNavigate }) {
 
   // 2. Spotlight Album ("Album of the Moment")
   const spotlightPool = useMemo(() => {
-    if (albums.length === 0) return [];
-    return [...albums].sort((a, b) => {
+    const source = popularAlbums.length > 0 ? popularAlbums : allAlbumsPool;
+    if (source.length === 0) return [];
+    return [...source].sort((a, b) => {
       const aVal = (a.play_count || 0) * 2 + (a.track_count || 0);
       const bVal = (b.play_count || 0) * 2 + (b.track_count || 0);
       return bVal - aVal;
     });
-  }, [albums]);
+  }, [popularAlbums, allAlbumsPool]);
 
   const spotlightAlbum = useMemo(() => {
     if (spotlightPool.length === 0) return null;
@@ -225,19 +247,22 @@ export function HomeView({ onAlbumClick, onArtistClick, onNavigate }) {
 
   // 3. Jump back in (Strictly by last_played_at DESC, fallback to remaining)
   const jumpBackIn = useMemo(() => {
-    const played = albums.filter((a) => a.last_played_at != null);
+    const source = recentAlbums.length > 0 ? recentAlbums : allAlbumsPool;
+    const played = source.filter((a) => a.last_played_at != null);
     played.sort((a, b) => new Date(b.last_played_at) - new Date(a.last_played_at));
-    const remaining = albums.filter((a) => !played.includes(a));
+    const playedIds = new Set(played.map((a) => a.id));
+    const remaining = allAlbumsPool.filter((a) => !playedIds.has(a.id));
     return [...played, ...remaining];
-  }, [albums]);
+  }, [recentAlbums, allAlbumsPool]);
 
   // 4. Rediscover (Forgotten Gems)
   const rediscoverPool = useMemo(() => {
-    return albums.filter((a) => !a.last_played_at || (a.play_count || 0) === 0);
-  }, [albums]);
+    const source = unplayedAlbums.length > 0 ? unplayedAlbums : allAlbumsPool;
+    return source.filter((a) => !a.last_played_at || (a.play_count || 0) === 0);
+  }, [unplayedAlbums, allAlbumsPool]);
 
   const rediscoverAlbums = useMemo(() => {
-    const pool = rediscoverPool.length >= 6 ? rediscoverPool : albums;
+    const pool = rediscoverPool.length >= 6 ? rediscoverPool : (unplayedAlbums.length > 0 ? unplayedAlbums : allAlbumsPool);
     if (pool.length === 0) return [];
     const base = getSeededIndex(pool.length, `rediscover-${rediscoverOffset}`);
     const results = [];
@@ -246,7 +271,7 @@ export function HomeView({ onAlbumClick, onArtistClick, onNavigate }) {
       results.push(pool[(base + i) % pool.length]);
     }
     return results;
-  }, [rediscoverPool, albums, rediscoverOffset]);
+  }, [rediscoverPool, unplayedAlbums, allAlbumsPool, rediscoverOffset]);
 
   const handleShuffleRediscover = () => {
     setRediscoverOffset((prev) => prev + 1);
@@ -254,14 +279,15 @@ export function HomeView({ onAlbumClick, onArtistClick, onNavigate }) {
 
   // 5. Recently Added
   const recentlyAdded = useMemo(() => {
-    return [...albums]
+    const source = addedAlbums.length > 0 ? addedAlbums : allAlbumsPool;
+    return [...source]
       .sort((a, b) => {
         if (b.created_at && a.created_at) {
           return new Date(b.created_at) - new Date(a.created_at);
         }
         return (b.id || 0) - (a.id || 0);
       });
-  }, [albums]);
+  }, [addedAlbums, allAlbumsPool]);
 
   if (loading)
     return (

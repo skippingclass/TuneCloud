@@ -42,11 +42,14 @@ export async function runMigrations(pool) {
       }
     }
   } finally {
+    let unlockErr = null;
     if (locked) {
       try {
         await client.query('SELECT pg_advisory_unlock($1)', [MIGRATION_LOCK_ID]);
-      } catch {}
+      } catch (err) {
+        unlockErr = err;
+      }
     }
-    client.release();
+    client.release(unlockErr || undefined);
   }
 }

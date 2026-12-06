@@ -1,10 +1,55 @@
 import { useEffect, useState, useRef, useCallback } from 'react';
-import { api, emitTrackLyricsChanged, onTrackUpdated, onLyricsSettingsChanged, onTrackLyricsChanged } from '../api.js';
+import {
+  api,
+  emitTrackLyricsChanged,
+  onAuthChanged,
+  onAuthExpired,
+  onTrackUpdated,
+  onLyricsSettingsChanged,
+  onTrackLyricsChanged,
+} from '../api.js';
 import { parseLrc, parseEnhancedLrcWords, parseRichLines, insertInterludes } from '../utils/lyrics.js';
 
 const cache = new Map();
-onTrackUpdated(id => { cache.delete(id); });
+const keyFor = (id) => (id == null ? null : String(id));
+onTrackUpdated((id) => { const k = keyFor(id); if (k) cache.delete(k); });
 onLyricsSettingsChanged(() => { cache.clear(); });
+onAuthChanged(() => { cache.clear(); });
+onAuthExpired(() => { cache.clear(); });
+
+function setCacheEntry(id, data) {
+  const k = keyFor(id);
+  if (!k) return;
+  if (cache.size >= 200 && !cache.has(k)) cache.delete(cache.keys().next().value);
+  cache.set(k, data);
+}
+
+// Keep module-level cache consistent even when the user switches tracks while a mutation is in flight.
+onTrackLyricsChanged((changedId, payload) => {
+  const k = keyFor(changedId);
+  if (!k) return;
+  if (payload?.reset) {
+    cache.delete(k);
+    return;
+  }
+  if (payload?.response) {
+    const prev = cache.get(k);
+    const nextData = buildLyricsData(payload.response, prev?._duration || 0);
+    if (!nextData.notFound) {
+      nextData._duration = prev?._duration || 0;
+      setCacheEntry(k, nextData);
+    } else {
+      cache.delete(k);
+    }
+    return;
+  }
+  if (payload && Number.isFinite(payload.offsetMs)) {
+    const cached = cache.get(k);
+    if (cached) {
+      setCacheEntry(k, { ...cached, offsetMs: Math.round(payload.offsetMs) });
+    }
+  }
+});
 
 function buildLyricsData(response, duration) {
   const text = typeof response?.lyrics === 'string' ? response.lyrics : '';
@@ -62,9 +107,10 @@ export function useTrackLyrics(track, enabled) {
   }), []);
 
   useEffect(() => onTrackLyricsChanged((changedId, payload) => {
-    if (String(changedId) !== String(track?.id)) return;
+    const k = keyFor(changedId);
+    if (!k || k !== keyFor(track?.id)) return;
     if (payload?.reset) {
-      cache.delete(track.id);
+      cache.delete(k);
       request.current?.abort();
       setAttempt(value => value + 1);
       return;
@@ -72,20 +118,20 @@ export function useTrackLyrics(track, enabled) {
     if (payload?.response) {
       const nextData = buildLyricsData(payload.response, track?.duration || 0);
       if (!nextData.notFound) {
-        if (cache.size >= 200) cache.delete(cache.keys().next().value);
-        cache.set(track.id, nextData);
+        nextData._duration = track?.duration || 0;
+        setCacheEntry(k, nextData);
       } else {
-        cache.delete(track.id);
+        cache.delete(k);
       }
       setResult({ trackId: track.id, loading: false, data: nextData });
       return;
     }
     if (payload && Number.isFinite(payload.offsetMs)) {
       const nextOffset = Math.round(payload.offsetMs);
-      const cached = cache.get(track.id);
+      const cached = cache.get(k);
       if (cached) {
         const updated = { ...cached, offsetMs: nextOffset };
-        cache.set(track.id, updated);
+        setCacheEntry(k, updated);
         setResult({ trackId: track.id, loading: false, data: updated });
       } else {
         setResult((prev) => (prev.trackId === track.id && prev.data && !prev.data.notFound
@@ -98,8 +144,9 @@ export function useTrackLyrics(track, enabled) {
   useEffect(() => {
     if (!enabled || !track) return;
     const id = track.id;
-    if (cache.has(id)) {
-      setResult({ trackId: id, loading: false, data: cache.get(id) });
+    const k = keyFor(id);
+    if (k && cache.has(k)) {
+      setResult({ trackId: id, loading: false, data: cache.get(k) });
       return;
     }
     const controller = new AbortController();
@@ -113,8 +160,8 @@ export function useTrackLyrics(track, enabled) {
           setResult({ trackId: id, loading: false, data });
           return;
         }
-        if (cache.size >= 200) cache.delete(cache.keys().next().value);
-        cache.set(id, data);
+        data._duration = track.duration || 0;
+        setCacheEntry(k, data);
         setResult({ trackId: id, loading: false, data });
       })
       .catch(error => {

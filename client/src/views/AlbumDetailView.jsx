@@ -35,32 +35,32 @@ export function AlbumDetailView({
   const { isAlbumStarred, toggleFavoriteAlbum } = useFavorites();
   const [showCoverModal, setShowCoverModal] = useState(false);
 
-  const starred = isAlbumStarred(album.id);
+  const starred = album?.id != null ? isAlbumStarred(album.id) : false;
 
   const albumArtist =
     tracks[0]?.album_artist ||
-    album.artist ||
     tracks[0]?.primary_artist ||
+    album?.artist ||
     'Unknown Artist';
 
   const albumArtistId =
-    album.artist_id ||
     tracks[0]?.album_artist_id ||
+    album?.artist_id ||
     tracks[0]?.artist_id;
 
   const resolvedAlbum = {
     ...album,
-    title: album.title || tracks[0]?.album || 'Album',
+    title: tracks[0]?.album || album?.title || 'Album',
     artist: albumArtist,
     artist_id: albumArtistId,
-    cover_path: album.cover_path || tracks[0]?.cover_path,
-    year: album.year || tracks[0]?.year,
-    genre: album.genre || tracks[0]?.genre,
+    cover_path: tracks[0]?.cover_path || album?.cover_path,
+    year: tracks[0]?.year ?? album?.year,
+    genre: tracks[0]?.genre || album?.genre,
   };
 
   const isThisAlbum =
     currentTrack &&
-    (currentTrack.album_id === album.id ||
+    ((album?.id != null && currentTrack.album_id === album.id) ||
       tracks.some((t) => t.id === currentTrack.id));
   const isThisAlbumPlaying = isThisAlbum && isPlaying;
 
@@ -68,15 +68,23 @@ export function AlbumDetailView({
   const abortRef = useRef(null);
   const mountedRef = useRef(true);
 
-  useEffect(() => () => {
-    mountedRef.current = false;
-    abortRef.current?.abort();
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      abortRef.current?.abort();
+    };
   }, []);
 
   useEffect(() => onTrackUpdated(() => setRefreshTick((v) => v + 1)), []);
 
   useEffect(() => {
     abortRef.current?.abort();
+    if (album?.id == null) {
+      setTracks([]);
+      setLoading(false);
+      return undefined;
+    }
     const controller = new AbortController();
     abortRef.current = controller;
     setLoading(true);
@@ -84,7 +92,7 @@ export function AlbumDetailView({
       .album(album.id, { signal: controller.signal })
       .then((data) => {
         if (!mountedRef.current || controller.signal.aborted) return;
-        setTracks(Array.isArray(data) ? data : []);
+        setTracks(Array.isArray(data) ? data : (data?.tracks || []));
       })
       .catch((err) => {
         if (err?.name === 'AbortError' || controller.signal.aborted || !mountedRef.current) return;
@@ -100,7 +108,7 @@ export function AlbumDetailView({
     return () => {
       controller.abort();
     };
-  }, [album.id, refreshTick]);
+  }, [album?.id, refreshTick]);
 
   const totalDuration = tracks.reduce((sum, t) => sum + (t.duration || 0), 0);
   const { discs, isMultiDisc } = useMemo(() => groupTracksByDisc(tracks), [tracks]);
@@ -322,7 +330,10 @@ export function AlbumDetailView({
                             showAlbum={false}
                             showArtist={true}
                             albumArtist={resolvedAlbum.artist}
-                            onPlay={(t) => playTrack(t, tracks)}
+                            onPlay={(t) => {
+                              const playable = tracks.filter((tr) => tr.available !== false);
+                              playTrack(t, playable.length > 0 ? playable : [t]);
+                            }}
                             isPlaying={currentTrack?.id === track.id}
                             user={user}
                             onEditTags={onEditTags}
@@ -342,7 +353,10 @@ export function AlbumDetailView({
                         showAlbum={false}
                         showArtist={true}
                         albumArtist={resolvedAlbum.artist}
-                        onPlay={(t) => playTrack(t, tracks)}
+                        onPlay={(t) => {
+                          const playable = tracks.filter((tr) => tr.available !== false);
+                          playTrack(t, playable.length > 0 ? playable : [t]);
+                        }}
                         isPlaying={currentTrack?.id === track.id}
                         user={user}
                         onEditTags={onEditTags}

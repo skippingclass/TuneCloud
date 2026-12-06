@@ -15,6 +15,7 @@ import {
 import { api } from '../../api.js';
 import { getCachedArtistImage, loadArtistImageCache } from '../../utils/artistImages.js';
 import { saveRecentSearch } from '../../utils/search.js';
+import { hasOpenDialog } from '../../hooks/useDialog.js';
 
 function formatDuration(sec) {
   if (!sec || sec <= 0) return '0:00';
@@ -69,7 +70,8 @@ export function Header({
       if (
         ['INPUT', 'TEXTAREA', 'SELECT', 'BUTTON'].includes(target?.tagName) ||
         target?.isContentEditable ||
-        document.querySelector('[role="dialog"]')
+        hasOpenDialog() ||
+        document.querySelector('[role="dialog"], [role="alertdialog"]')
       ) {
         return;
       }
@@ -311,7 +313,7 @@ export function Header({
               onFocus={() => {
                 setIsFocused(true);
                 isFocusedRef.current = true;
-                if ((searchQuery || '').trim() && hasAnyResults) {
+                if ((searchQuery || '').trim() && !loading && !searchError) {
                   setDropdownOpen(true);
                 }
               }}

@@ -42,11 +42,12 @@ function qualityRank(result) {
 }
 
 async function runSingleSource(sourceId, { trackPath, cleanTitle, trackMeta, recentExternalPlain, timeoutMs, fetchImpl }) {
+  const durationMs = Number(trackMeta?.duration || 0) > 0 ? Math.round(trackMeta.duration * 1000) : 0;
   if (sourceId === 'local') {
-    return trackPath ? readLocalLyricsAsync(trackPath, cleanTitle) : null;
+    return trackPath ? readLocalLyricsAsync(trackPath, cleanTitle, { durationMs }) : null;
   }
   if (sourceId === 'embedded') {
-    return trackPath ? readEmbeddedLyrics(trackPath) : null;
+    return trackPath ? readEmbeddedLyrics(trackPath, { durationMs }) : null;
   }
   if (!trackMeta?.title || recentExternalPlain) return null;
   if (!isLyricsSourceConfigured(sourceId)) return null;
@@ -68,7 +69,7 @@ async function runSingleSource(sourceId, { trackPath, cleanTitle, trackMeta, rec
     case 'qqmusic':
       return fetchQqMusicLyrics(trackMeta, opts);
     case 'lrclib':
-      return fetchLrclibLyrics(trackMeta);
+      return fetchLrclibLyrics(trackMeta, opts);
     default:
       return null;
   }

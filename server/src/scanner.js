@@ -397,8 +397,22 @@ async function flushTrackBatch(client, items, { hasExistingTracks = true } = {})
 
   const albumsToUpsert = albumMetaList.filter((a) => !albumMap.has(a.groupKey));
   if (albumsToUpsert.length > 0) {
-    const withArtist = albumsToUpsert.filter((a) => a.artistId !== null);
-    const withoutArtist = albumsToUpsert.filter((a) => a.artistId === null);
+    // Deduplicate by Postgres conflict key so two folders sharing the same release_key
+    // in one batch never hit 21000 (ON CONFLICT DO UPDATE affecting row twice).
+    const dedupedWithArtist = new Map();
+    const dedupedWithoutArtist = new Map();
+    for (const a of albumsToUpsert) {
+      const rk = a.releaseKey ?? '';
+      if (a.artistId !== null) {
+        const k = `${a.title.toLowerCase()}\u0000${a.artistId}\u0000${rk}`;
+        if (!dedupedWithArtist.has(k)) dedupedWithArtist.set(k, a);
+      } else {
+        const k = `${a.title.toLowerCase()}\u0000${rk}`;
+        if (!dedupedWithoutArtist.has(k)) dedupedWithoutArtist.set(k, a);
+      }
+    }
+    const withArtist = [...dedupedWithArtist.values()];
+    const withoutArtist = [...dedupedWithoutArtist.values()];
     const upsertedRows = [];
 
     for (const [slice, conflictTarget] of [
@@ -431,11 +445,13 @@ async function flushTrackBatch(client, items, { hasExistingTracks = true } = {})
     }
 
     for (const r of upsertedRows) {
-      const meta = albumsToUpsert.find(
+      const matches = albumsToUpsert.filter(
         (a) => (a.releaseKey ?? '') === (r.release_key ?? '') && a.title.toLowerCase() === r.title.toLowerCase() && (a.artistId === r.artist_id || (a.normFolder && r.folder_path && a.normFolder.toLowerCase() === r.folder_path.toLowerCase()))
       );
-      if (meta) {
-        albumMap.set(meta.groupKey, r.id);
+      if (matches.length > 0) {
+        for (const meta of matches) {
+          albumMap.set(meta.groupKey, r.id);
+        }
       } else if (r.folder_path) {
         albumMap.set(`${r.folder_path.toLowerCase()}\u0000${r.title.toLowerCase()}`, r.id);
       }
@@ -490,7 +506,7 @@ async function flushTrackBatch(client, items, { hasExistingTracks = true } = {})
     if (updatedPaths.length > 0) {
       await client.query(
         `DELETE FROM track_lyrics l USING tracks t
-         WHERE l.track_id = t.id AND t.file_path = ANY($1::text[])`,
+         WHERE l.track_id = t.id AND t.file_path = ANY($1::text[]) AND NOT l.manual_override`,
         [updatedPaths]
       );
     }
@@ -770,6 +786,17 @@ export async function mergeDuplicateTrackPair(client, originalId, duplicateLiveI
   await client.query('DELETE FROM track_lyrics WHERE track_id = $1', [l.id]);
 
   await client.query(
+    `UPDATE user_track_lyrics SET track_id = $1
+     WHERE track_id = $2
+       AND NOT EXISTS (
+         SELECT 1 FROM user_track_lyrics utl2
+         WHERE utl2.user_id = user_track_lyrics.user_id AND utl2.track_id = $1
+       )`,
+    [m.id, l.id]
+  );
+  await client.query('DELETE FROM user_track_lyrics WHERE track_id = $1', [l.id]);
+
+  await client.query(
     `UPDATE track_credits SET track_id = $1
      WHERE track_id = $2
        AND NOT EXISTS (
@@ -805,6 +832,10 @@ export async function mergeDuplicateTrackPair(client, originalId, duplicateLiveI
 
   await client.query('DELETE FROM tracks WHERE id = $1', [l.id]);
 
+  // Never copy l.cover_path when it points to track_<l.id>.* which we delete immediately below.
+  const safeLiveCover =
+    l.cover_path && !String(l.cover_path).includes(`track_${l.id}.`) ? l.cover_path : null;
+
   await client.query(
     `UPDATE tracks SET
        file_path = $1,
@@ -823,20 +854,21 @@ export async function mergeDuplicateTrackPair(client, originalId, duplicateLiveI
        format = $14,
        cover_path = COALESCE($15, cover_path),
        composer = COALESCE($16, composer),
-       track_artist_credit = $17,
-       album_artist_credit = $18,
-       parse_error = $19,
+       metadata = COALESCE($17, metadata),
+       track_artist_credit = $18,
+       album_artist_credit = $19,
+       parse_error = $20,
        missing_since = NULL,
-       mtime = $20,
-       dev = $21,
-       ino = $22,
-       birthtime_ms = $23,
-       content_hash = $24,
-       audio_hash = $25,
-       play_count = COALESCE(play_count, 0) + COALESCE($26, 0),
-       last_played_at = GREATEST(last_played_at, $27),
+       mtime = $21,
+       dev = $22,
+       ino = $23,
+       birthtime_ms = $24,
+       content_hash = $25,
+       audio_hash = $26,
+       play_count = COALESCE(play_count, 0) + COALESCE($27, 0),
+       last_played_at = GREATEST(last_played_at, $28),
        updated_at = NOW()
-     WHERE id = $28`,
+     WHERE id = $29`,
     [
       l.file_path,
       l.file_name,
@@ -852,8 +884,9 @@ export async function mergeDuplicateTrackPair(client, originalId, duplicateLiveI
       l.bitrate,
       l.sample_rate,
       l.format,
-      l.cover_path,
+      safeLiveCover,
       l.composer,
+      l.metadata != null ? JSON.stringify(l.metadata) : null,
       l.track_artist_credit,
       l.album_artist_credit,
       l.parse_error,
@@ -1084,8 +1117,9 @@ export async function refreshAlbumsMetadata(client, touchedAlbumIds, { transacti
   if (pendingIds.length === 0) return;
 
   while (pendingIds.length > 0) {
-    const batchIds = pendingIds;
+    const batchIds = [...new Set(pendingIds.filter(Boolean))];
     pendingIds = [];
+    if (batchIds.length === 0) break;
 
     const [{ rows: allTrackRows }, { rows: albumRows }] = await Promise.all([
       client.query(
@@ -1174,6 +1208,19 @@ export async function refreshAlbumsMetadata(client, touchedAlbumIds, { transacti
       for (const c of conflicts) {
         if (!conflictMap.has(c.source_id) && !conflictMap.has(c.target_id)) {
           conflictMap.set(c.source_id, c.target_id);
+        }
+      }
+      // Also detect intra-batch convergence where two albums in this batch resolve to the same
+      // (LOWER(title), artistId, release_key) before either row has been updated in the DB.
+      const seenBatchTarget = new Map();
+      for (const s of withArtist) {
+        if (conflictMap.has(s.albumId)) continue;
+        const key = `${s.alb.title.toLowerCase()}\u0000${s.artistId}\u0000${s.alb.release_key ?? ''}`;
+        const existingTarget = seenBatchTarget.get(key);
+        if (existingTarget != null && existingTarget !== s.albumId) {
+          conflictMap.set(s.albumId, existingTarget);
+        } else {
+          seenBatchTarget.set(key, s.albumId);
         }
       }
     }
@@ -1287,6 +1334,7 @@ export async function backfillMissingTrackHashes(prefix, { shouldContinue = () =
     const contentHashes = [];
     const audioHashes = [];
     const expectedPaths = [];
+    const expectedMtimes = [];
     for (let j = 0; j < slice.length; j++) {
       const h = hashes[j];
       if (!h?.contentHash) continue;
@@ -1294,18 +1342,23 @@ export async function backfillMissingTrackHashes(prefix, { shouldContinue = () =
       contentHashes.push(h.contentHash);
       audioHashes.push(h.audioHash);
       expectedPaths.push(slice[j].file_path);
+      expectedMtimes.push(slice[j].mtime ?? null);
     }
     if (ids.length > 0) {
-      await query(
+      const { rowCount } = await query(
         `UPDATE tracks AS t
          SET content_hash = u.content_hash,
              audio_hash = u.audio_hash
-         FROM unnest($1::int[], $2::text[], $3::text[], $4::text[])
-           AS u(id, file_path, content_hash, audio_hash)
-         WHERE t.id = u.id AND t.file_path = u.file_path AND t.missing_since IS NULL`,
-        [ids, expectedPaths, contentHashes, audioHashes]
+         FROM unnest($1::int[], $2::text[], $3::text[], $4::text[], $5::timestamptz[])
+           AS u(id, file_path, content_hash, audio_hash, expected_mtime)
+         WHERE t.id = u.id
+           AND t.file_path = u.file_path
+           AND t.missing_since IS NULL
+           AND (t.content_hash IS NULL OR t.audio_hash IS NULL)
+           AND (u.expected_mtime IS NULL OR t.mtime IS NOT DISTINCT FROM u.expected_mtime)`,
+        [ids, expectedPaths, contentHashes, audioHashes, expectedMtimes]
       );
-      updated += ids.length;
+      updated += rowCount || 0;
     }
   }
   return updated;
@@ -1643,7 +1696,17 @@ export async function scanDirectory(
     const client = await getClient();
     try {
       if (pathUpdates.length > 0) {
+        // Two-phase rename prevents UNIQUE(file_path) 23505 collisions on swapped/chained renames (A<->B or A->B->C).
+        const renameToken = `${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
         await inTransaction(client, async () => {
+          if (pathUpdates.length > 1) {
+            for (const upd of pathUpdates) {
+              await client.query(
+                'UPDATE tracks SET file_path = $1 WHERE id = $2',
+                [`__tunecloud_rename_tmp__/${renameToken}/${upd.id}`, upd.id]
+              );
+            }
+          }
           for (const upd of pathUpdates) {
             await client.query(
               'UPDATE tracks SET file_path = $1, file_name = $2, missing_since = NULL WHERE id = $3',
@@ -1667,23 +1730,29 @@ export async function scanDirectory(
       };
 
       let nextBatchPromise = readBatchSlice(0);
-      for (let i = 0; i < orderedToProcess.length; i += BATCH_SIZE) {
-        const parsed = await nextBatchPromise;
-        nextBatchPromise = readBatchSlice(i + BATCH_SIZE);
-        for (const p of parsed) {
-          if (p.parseError) parseErrors++;
+      try {
+        for (let i = 0; i < orderedToProcess.length; i += BATCH_SIZE) {
+          const parsed = await nextBatchPromise;
+          nextBatchPromise = readBatchSlice(i + BATCH_SIZE);
+          for (const p of parsed) {
+            if (p.parseError) parseErrors++;
+          }
+          processed += await writeBatch(client, parsed, touchedAlbumIds, { hasExistingTracks });
+          hasExistingTracks = true;
+          console.log(`Processed ${processed}/${orderedToProcess.length}`);
+          onProgress?.({
+            phase: 'processing',
+            total: files.length,
+            toProcess: orderedToProcess.length,
+            processed,
+            unchanged,
+            errors: parseErrors,
+          });
         }
-        processed += await writeBatch(client, parsed, touchedAlbumIds, { hasExistingTracks });
-        hasExistingTracks = true;
-        console.log(`Processed ${processed}/${orderedToProcess.length}`);
-        onProgress?.({
-          phase: 'processing',
-          total: files.length,
-          toProcess: orderedToProcess.length,
-          processed,
-          unchanged,
-          errors: parseErrors,
-        });
+      } finally {
+        if (nextBatchPromise) {
+          await nextBatchPromise.catch(() => {});
+        }
       }
 
       if (metadataIdentityUpdates.length > 0) {

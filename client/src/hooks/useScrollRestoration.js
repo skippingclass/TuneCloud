@@ -7,28 +7,43 @@ export function useScrollRestoration(key) {
     const node = ref.current;
     if (!node) return;
     const target = positions.get(key) || 0;
-    let restoring = true;
+    let restoring = target > 0;
     let lastPosition = target;
+    let observer = null;
+    let mutation = null;
+    let timer = null;
+    const stop = () => {
+      restoring = false;
+      observer?.disconnect();
+      observer = null;
+      mutation?.disconnect();
+      mutation = null;
+      if (timer) {
+        clearTimeout(timer);
+        timer = null;
+      }
+    };
     const restore = () => {
       if (!restoring) return;
       node.scrollTop = target;
       if (node.scrollHeight >= target + node.clientHeight) stop();
     };
-    let observer;
-    const stop = () => {
-      restoring = false;
-      observer?.disconnect();
-    };
-    if (typeof ResizeObserver !== 'undefined') {
-      observer = new ResizeObserver(restore);
-      // Views replace their skeleton after loading, so observe the main element
-      // and any subsequently inserted children.
-      observer.observe(node);
+    if (target > 0) {
+      if (typeof ResizeObserver !== 'undefined') {
+        observer = new ResizeObserver(restore);
+        // Views replace their skeleton after loading, so observe the main element
+        // and any subsequently inserted children.
+        observer.observe(node);
+      }
+      if (typeof MutationObserver !== 'undefined') {
+        mutation = new MutationObserver(restore);
+        mutation.observe(node, { childList: true, subtree: true });
+      }
+      timer = setTimeout(stop, 5000);
+      restore();
+    } else {
+      node.scrollTop = 0;
     }
-    const mutation = typeof MutationObserver !== 'undefined' ? new MutationObserver(restore) : null;
-    mutation?.observe(node, { childList: true, subtree: true });
-    restore();
-    const timer = setTimeout(stop, 5000);
     const remember = () => {
       if (!restoring) lastPosition = node.scrollTop;
     };
@@ -38,8 +53,6 @@ export function useScrollRestoration(key) {
     return () => {
       positions.set(key, lastPosition);
       stop();
-      mutation?.disconnect();
-      clearTimeout(timer);
       node.removeEventListener('scroll', remember);
       node.removeEventListener('wheel', stop);
       node.removeEventListener('touchstart', stop);

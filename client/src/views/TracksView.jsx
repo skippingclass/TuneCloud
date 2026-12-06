@@ -249,6 +249,12 @@ export function TracksView({
   };
 
   const totalPages = Math.max(1, Math.ceil(total / safePageSize));
+
+  useEffect(() => {
+    if (!loading && page > totalPages) {
+      setPage(totalPages);
+    }
+  }, [loading, page, totalPages, setPage]);
   const boundedTracks = tracks.slice(0, safePageSize);
   const startItem = total === 0 ? 0 : (page - 1) * safePageSize + 1;
   const endItem = total === 0 ? 0 : Math.min(total, (page - 1) * safePageSize + boundedTracks.length);
@@ -337,7 +343,10 @@ export function TracksView({
                       track={track}
                       index={(page - 1) * safePageSize + idx}
                       showNumber={false}
-                      onPlay={(t) => playTrack(t, boundedTracks)}
+                      onPlay={(t) => {
+                        const playable = boundedTracks.filter((tr) => tr.available !== false);
+                        playTrack(t, playable.length > 0 ? playable : [t]);
+                      }}
                       isPlaying={currentTrack?.id === track.id}
                       user={user}
                       onEditTags={onEditTags}

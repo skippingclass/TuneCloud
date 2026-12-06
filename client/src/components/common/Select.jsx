@@ -17,6 +17,7 @@ export function Select({ id, label, value, options, onChange, className = '', di
   useLayoutEffect(() => {
     if (!open) return;
     const place = () => {
+      if (!trigger.current) return;
       const box = trigger.current.getBoundingClientRect();
       const width = Math.min(Math.max(box.width, 200), window.innerWidth - 16);
       const below = window.innerHeight - box.bottom - 12;
@@ -63,9 +64,13 @@ export function Select({ id, label, value, options, onChange, className = '', di
       event.preventDefault();
       if (!open) { setActive(Math.max(0, selected)); setOpen(true); return; }
       if (event.key === 'Enter' || event.key === ' ') choose(active);
-      else if (event.key === 'Home') setActive(options.findIndex(option => !option.disabled));
-      else if (event.key === 'End') setActive(options.findLastIndex(option => !option.disabled));
-      else move(event.key === 'ArrowDown' ? 1 : -1);
+      else if (event.key === 'Home') {
+        const idx = options.findIndex(option => !option.disabled);
+        if (idx >= 0) setActive(idx);
+      } else if (event.key === 'End') {
+        const idx = options.findLastIndex(option => !option.disabled);
+        if (idx >= 0) setActive(idx);
+      } else move(event.key === 'ArrowDown' ? 1 : -1);
     } else if (event.key.length === 1 && !event.ctrlKey && !event.metaKey && !event.altKey) {
       const now = Date.now();
       const text = now - search.current.time > 700 ? event.key : search.current.text + event.key;

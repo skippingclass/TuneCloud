@@ -57,6 +57,7 @@ export function useTrackSelection(tracks, onAddToPlaylist) {
       setIds(new Set(orderedTracks.map(selectionKey)));
     } else if (track && event.target === event.currentTarget && event.key === ' ') {
       event.preventDefault();
+      event.stopPropagation?.();
       select(selectionKey(track), event, orderedTracks, true);
     }
   };
