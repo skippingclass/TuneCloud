@@ -76,7 +76,7 @@ const PUBLIC_COVER_RATE_LIMIT = { rateLimit: { max: 600, timeWindow: '1 minute' 
 const LOOKUP_COVER_RATE_LIMIT = { rateLimit: { max: 120, timeWindow: '1 minute' } };
 
 export default async function coverRoutes(fastify) {
-  fastify.get('/api/cover/artist/:id', { config: LOOKUP_COVER_RATE_LIMIT }, async (req, reply) => {
+  fastify.get('/api/cover/artist/:id', { config: PUBLIC_COVER_RATE_LIMIT }, async (req, reply) => {
     const artistId = parseIntParam(req.params.id, { allowZero: false });
     if (artistId === null) return reply.code(400).send({ error: 'Invalid ID' });
     const authed = await isAuthenticatedCaller(req);
