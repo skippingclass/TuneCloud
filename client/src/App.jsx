@@ -1,7 +1,7 @@
 import { Home, Search, Library } from 'lucide-react';
 import { useScrollRestoration } from './hooks/useScrollRestoration.js';
 import { HistoryView } from './views/HistoryView.jsx';
-import { Component, useState, useEffect, useCallback, useRef } from 'react';
+import { Component, useState, useEffect, useCallback, useMemo, useRef } from 'react';
 import { api, setAuthToken, getAuthToken, onAuthExpired } from './api.js';
 import { ThemeProvider } from './context/ThemeContext.jsx';
 import { FavoritesProvider } from './context/FavoritesContext.jsx';
@@ -31,6 +31,7 @@ import { SettingsView } from './views/SettingsView.jsx';
 import { AdminView } from './views/AdminView.jsx';
 import { LoginView } from './views/LoginView.jsx';
 import { AddToPlaylistModal } from './components/modals/AddToPlaylistModal.jsx';
+import { AlbumActionsProvider } from './components/cards/AlbumContextMenu.jsx';
 
 function safeDecodeURIComponent(value) {
   try {
@@ -307,9 +308,18 @@ function MainLayout({ user, onLogout }) {
     if (typeof window !== 'undefined' && window.history?.forward) window.history.forward();
   };
 
-  const handleAlbumClick = (album) => navigateTo('album', album);
-  const handleArtistClick = (artist) => navigateTo('artist', artist);
-  const handlePlaylistClick = (playlist) => navigateTo('playlist', playlist);
+  const handleAlbumClick = useCallback((album) => navigateTo('album', album), [navigateTo]);
+  const handleArtistClick = useCallback((artist) => navigateTo('artist', artist), [navigateTo]);
+  const handlePlaylistClick = useCallback((playlist) => navigateTo('playlist', playlist), [navigateTo]);
+
+  const albumActions = useMemo(
+    () => ({
+      onAddToPlaylist: (tracks) => setAddToPlaylistTrack(tracks),
+      onGoToAlbum: handleAlbumClick,
+      onGoToArtist: handleArtistClick,
+    }),
+    [handleAlbumClick, handleArtistClick]
+  );
 
   const activeAlbum = route.view === 'album' ? (selectedAlbum || route.param) : selectedAlbum;
   const activeArtist = route.view === 'artist' ? (selectedArtist || route.param) : selectedArtist;
@@ -333,6 +343,7 @@ function MainLayout({ user, onLogout }) {
   };
 
   return (
+    <AlbumActionsProvider value={albumActions}>
     <div className={`tune-shell ${isQueueOpen ? 'queue-is-open' : ''} ${isNowPlayingOpen ? 'now-playing-is-open' : ''} h-screen flex flex-col overflow-hidden bg-surface-950 text-surface-100`}>
       <div className="flex flex-1 min-h-0 overflow-hidden relative">
         {/* Left Sidebar */}
@@ -559,6 +570,7 @@ function MainLayout({ user, onLogout }) {
       {/* Global Toast notifications */}
       <ToastContainer />
     </div>
+    </AlbumActionsProvider>
   );
 }
 

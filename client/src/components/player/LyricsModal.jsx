@@ -1,5 +1,5 @@
-import { useEffect, useLayoutEffect, useRef, useState } from 'react';
-import { X, Maximize2, Minimize2, Volume2, VolumeX, Heart, SlidersHorizontal } from 'lucide-react';
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { X, Maximize2, Minimize2, Volume2, VolumeX, Heart, SlidersHorizontal, Disc3, Mic2, ListMusic } from 'lucide-react';
 import { useDialog } from '../../hooks/useDialog.js';
 import { usePlayer } from '../../context/PlayerContext.jsx';
 import { LyricsContent } from './LyricsContent.jsx';
@@ -13,6 +13,8 @@ import { useTrackLyrics } from '../../hooks/useTrackLyrics.js';
 import { api } from '../../api.js';
 import { useFavorites } from '../../context/FavoritesContext.jsx';
 
+const CHROME_IDLE_MS = 2200;
+
 // A single full-player surface for artwork and lyrics, on both screen sizes.
 export function LyricsModal({ onGoToAlbum, onGoToArtist }) {
   const { currentTrack, isPlaying, isLyricsOpen, setIsLyricsOpen, playerView, setPlayerView, volume, muted, toggleMute, setVolume, setIsNowPlayingOpen } = usePlayer();
@@ -23,9 +25,47 @@ export function LyricsModal({ onGoToAlbum, onGoToArtist }) {
   const [mobile, setMobile] = useState(() => window.innerWidth < 768);
   const [toolsOpen, setToolsOpen] = useState(false);
   const [toolsTab, setToolsTab] = useState('sync');
+  const [chromeVisible, setChromeVisible] = useState(true);
   const artRef = useRef(null);
   const prevArtRectRef = useRef(null);
   const toolsBtnRef = useRef(null);
+  const hideTimerRef = useRef(null);
+  const headerHoverRef = useRef(false);
+
+  const clearHideTimer = useCallback(() => {
+    if (hideTimerRef.current) {
+      clearTimeout(hideTimerRef.current);
+      hideTimerRef.current = null;
+    }
+  }, []);
+
+  const scheduleHide = useCallback((delay = CHROME_IDLE_MS) => {
+    clearHideTimer();
+    if (mobile || toolsOpen || headerHoverRef.current) return;
+    hideTimerRef.current = setTimeout(() => {
+      hideTimerRef.current = null;
+      if (!headerHoverRef.current) setChromeVisible(false);
+    }, delay);
+  }, [clearHideTimer, mobile, toolsOpen]);
+
+  const revealChrome = useCallback(() => {
+    setChromeVisible(true);
+    scheduleHide(CHROME_IDLE_MS);
+  }, [scheduleHide]);
+
+  useEffect(() => {
+    if (!isLyricsOpen || mobile || toolsOpen) {
+      clearHideTimer();
+      setChromeVisible(true);
+      return clearHideTimer;
+    }
+    setChromeVisible(true);
+    scheduleHide(CHROME_IDLE_MS);
+    return clearHideTimer;
+  }, [isLyricsOpen, mobile, toolsOpen, playerView, scheduleHide, clearHideTimer]);
+
+  useEffect(() => clearHideTimer, [clearHideTimer]);
+
   useEffect(() => {
     const resize = () => setMobile(window.innerWidth < 768);
     window.addEventListener('resize', resize);
@@ -121,17 +161,73 @@ export function LyricsModal({ onGoToAlbum, onGoToArtist }) {
   const viewMode = playerView === 'lyrics' || playerView === 'queue' ? playerView : 'artwork';
   const hasSidePane = viewMode === 'lyrics' || viewMode === 'queue';
   const dialogLabel = viewMode === 'lyrics' ? 'Lyrics' : viewMode === 'queue' ? 'Play queue' : 'Now playing';
+  const chromeHidden = !mobile && !toolsOpen && !chromeVisible;
+  const handleChromeEnter = () => {
+    headerHoverRef.current = true;
+    clearHideTimer();
+    setChromeVisible(true);
+  };
+  const handleChromeLeave = () => {
+    headerHoverRef.current = false;
+    scheduleHide(CHROME_IDLE_MS);
+  };
   return <div ref={dialog} role="dialog" aria-modal="true" aria-label={dialogLabel} tabIndex={-1}
-    className={`full-player font-lyrics ${hasSidePane ? 'show-lyrics' : 'show-artwork'} ${viewMode === 'queue' ? 'show-queue' : ''}`}>
+    onMouseMove={!mobile ? revealChrome : undefined}
+    onMouseLeave={!mobile ? () => { headerHoverRef.current = false; scheduleHide(500); } : undefined}
+    onKeyDown={!mobile ? revealChrome : undefined}
+    className={`full-player font-lyrics ${hasSidePane ? 'show-lyrics' : 'show-artwork'} ${viewMode === 'queue' ? 'show-queue' : ''} ${chromeHidden ? 'is-chrome-hidden' : ''}`}>
     <KawarpAmbience coverUrl={coverUrl} isPlaying={isPlaying} variant="full" className="full-player-ambience" />
     <header className="full-player-header">
       <div className="full-player-source" />
-      <div className={`player-view-switch is-${viewMode}`} role="group" aria-label="Player view">
-        <button data-autofocus={viewMode === 'artwork' ? true : undefined} onClick={() => switchView('artwork')} aria-pressed={viewMode === 'artwork'}>Artwork</button>
-        <button data-autofocus={viewMode === 'lyrics' ? true : undefined} onClick={() => switchView('lyrics')} aria-pressed={viewMode === 'lyrics'}>Lyrics</button>
-        <button data-autofocus={viewMode === 'queue' ? true : undefined} onClick={() => switchView('queue')} aria-pressed={viewMode === 'queue'}>Queue</button>
+      <div
+        className={`player-view-switch is-${viewMode}`}
+        role="group"
+        aria-label="Player view"
+        onMouseEnter={!mobile ? handleChromeEnter : undefined}
+        onMouseLeave={!mobile ? handleChromeLeave : undefined}
+      >
+        <button
+          type="button"
+          data-autofocus={viewMode === 'artwork' ? true : undefined}
+          onClick={() => switchView('artwork')}
+          aria-pressed={viewMode === 'artwork'}
+          aria-label="Artwork"
+          title="Artwork"
+          data-tooltip="Artwork"
+        >
+          <Disc3 size={16} aria-hidden="true" />
+          <span className="sr-only">Artwork</span>
+        </button>
+        <button
+          type="button"
+          data-autofocus={viewMode === 'lyrics' ? true : undefined}
+          onClick={() => switchView('lyrics')}
+          aria-pressed={viewMode === 'lyrics'}
+          aria-label="Lyrics"
+          title="Lyrics"
+          data-tooltip="Lyrics"
+        >
+          <Mic2 size={16} aria-hidden="true" />
+          <span className="sr-only">Lyrics</span>
+        </button>
+        <button
+          type="button"
+          data-autofocus={viewMode === 'queue' ? true : undefined}
+          onClick={() => switchView('queue')}
+          aria-pressed={viewMode === 'queue'}
+          aria-label="Queue"
+          title="Queue"
+          data-tooltip="Queue"
+        >
+          <ListMusic size={16} aria-hidden="true" />
+          <span className="sr-only">Queue</span>
+        </button>
       </div>
-      <div className="full-player-header-actions">
+      <div
+        className="full-player-header-actions"
+        onMouseEnter={!mobile ? handleChromeEnter : undefined}
+        onMouseLeave={!mobile ? handleChromeLeave : undefined}
+      >
         {playerView === 'lyrics' && (
           <button
             ref={toolsBtnRef}
@@ -142,15 +238,15 @@ export function LyricsModal({ onGoToAlbum, onGoToArtist }) {
             aria-expanded={toolsOpen}
             title="Lyrics options (sync, match, import)"
           >
-            <SlidersHorizontal size={17} />
+            <SlidersHorizontal size={16} />
             {(Boolean(lyrics.data?.manualOverride) || Boolean(lyrics.data?.offsetMs)) && (
               <span className="lyrics-tools-dot" aria-hidden="true" />
             )}
           </button>
         )}
-        <button className="player-icon" onClick={toggleFullscreen} aria-label={fullscreen ? 'Exit fullscreen' : 'Enter fullscreen'} title="Fullscreen (F)">
-          {fullscreen ? <Minimize2 size={19} /> : <Maximize2 size={19} />}</button>
-        <button className="player-icon" onClick={close} aria-label="Close player view"><X size={22} /></button>
+        <button type="button" className="player-icon" onClick={toggleFullscreen} aria-label={fullscreen ? 'Exit fullscreen' : 'Enter fullscreen'} title="Fullscreen (F)">
+          {fullscreen ? <Minimize2 size={17} /> : <Maximize2 size={17} />}</button>
+        <button type="button" className="player-icon" onClick={close} aria-label="Close player view" title="Close (Esc)"><X size={19} /></button>
       </div>
       {playerView === 'lyrics' && (
         <LyricsToolsPopover

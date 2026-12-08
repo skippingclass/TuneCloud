@@ -77,10 +77,10 @@ export function SettingsView({ user, onScanComplete }) {
           </div>
 
           <div className="appearance-group">
-            <h3 className="appearance-group-label">Artwork</h3>
+            <h3 className="appearance-group-label">Player artwork</h3>
             <div className="settings-slider-field">
               <div className="appearance-slider-header">
-                <label htmlFor="cover-radius-slider">Corner radius</label>
+                <label htmlFor="cover-radius-slider">Player cover radius</label>
                 <div className="appearance-preset-chips">
                   {RADIUS_PRESETS.map(p => (
                     <button
@@ -108,6 +108,7 @@ export function SettingsView({ user, onScanComplete }) {
                 />
                 <output htmlFor="cover-radius-slider">{coverRadius}px</output>
               </div>
+              <span className="settings-option-description">Applies to Now Playing, Full Player, and cover preview. Library cards stay crisp.</span>
             </div>
 
             <label className="settings-option">

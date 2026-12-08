@@ -1,5 +1,6 @@
 import { shuffled as shuffleTracks } from '../utils/playback.js';
-import { useState, useEffect, useMemo, useCallback, useLayoutEffect, useRef } from "react";
+import { useState, useEffect, useId, useMemo, useCallback, useLayoutEffect, useRef } from "react";
+import { createPortal } from "react-dom";
 import {
   Disc,
   Play,
@@ -9,11 +10,22 @@ import {
   Loader2,
   Dices,
   RotateCw,
+  ListStart,
+  ListPlus,
+  FolderPlus,
+  User,
 } from "lucide-react";
 import { api } from "../api.js";
 import { AlbumCard } from "../components/cards/AlbumCard.jsx";
+import {
+  CLOSE_ALBUM_MENUS_EVENT,
+  clampMenuPosition,
+  useAlbumActions,
+  useAlbumContextMenu,
+} from "../components/cards/AlbumContextMenu.jsx";
 import { GenrePill } from "../components/cards/GenrePill.jsx";
 import { usePlayer } from "../context/PlayerContext.jsx";
+import { useFavorites } from "../context/FavoritesContext.jsx";
 import { toast } from "../components/layout/Toast.jsx";
 
 function formatDuration(sec) {
@@ -33,6 +45,270 @@ function getSeededIndex(length, salt = "") {
     hash |= 0;
   }
   return Math.abs(hash) % length;
+}
+
+function useTileContextMenu() {
+  const menuId = useId();
+  const [open, setOpen] = useState(false);
+  const [pos, setPos] = useState({ left: 8, top: 8 });
+  const menuRef = useRef(null);
+  const anchorRef = useRef({ x: 8, y: 8 });
+
+  const close = useCallback(() => setOpen(false), []);
+  const openAt = useCallback((e) => {
+    e.preventDefault();
+    e.stopPropagation();
+    const x = typeof e.clientX === "number" ? e.clientX : 8;
+    const y = typeof e.clientY === "number" ? e.clientY : 8;
+    anchorRef.current = { x, y };
+    setPos(clampMenuPosition(x, y, 224, 280));
+    if (typeof window !== "undefined" && typeof window.dispatchEvent === "function") {
+      try { window.dispatchEvent(new CustomEvent(CLOSE_ALBUM_MENUS_EVENT, { detail: menuId })); } catch {}
+    }
+    setOpen(true);
+  }, [menuId]);
+
+  useLayoutEffect(() => {
+    if (!open || !menuRef.current || typeof menuRef.current.getBoundingClientRect !== "function") return;
+    const rect = menuRef.current.getBoundingClientRect();
+    if (rect.width > 0 && rect.height > 0) {
+      const next = clampMenuPosition(anchorRef.current.x, anchorRef.current.y, rect.width, rect.height);
+      setPos((prev) => (prev.left === next.left && prev.top === next.top ? prev : next));
+    }
+  }, [open]);
+
+  useEffect(() => {
+    if (!open) return;
+    const onMouseDown = (e) => { if (menuRef.current && !menuRef.current.contains(e.target)) setOpen(false); };
+    const onKeyDown = (e) => { if (e.key === "Escape") { e.preventDefault(); setOpen(false); } };
+    const onScroll = (e) => { if (menuRef.current && menuRef.current.contains(e.target)) return; setOpen(false); };
+    const onOther = (e) => { if (e.detail !== menuId) setOpen(false); };
+    menuRef.current?.querySelector?.("button:not(:disabled)")?.focus?.({ preventScroll: true });
+    document.addEventListener("mousedown", onMouseDown);
+    window.addEventListener("keydown", onKeyDown);
+    window.addEventListener("scroll", onScroll, true);
+    window.addEventListener(CLOSE_ALBUM_MENUS_EVENT, onOther);
+    return () => {
+      document.removeEventListener("mousedown", onMouseDown);
+      window.removeEventListener("keydown", onKeyDown);
+      window.removeEventListener("scroll", onScroll, true);
+      window.removeEventListener(CLOSE_ALBUM_MENUS_EVENT, onOther);
+    };
+  }, [open, menuId]);
+
+  const onMenuKeyDown = (event) => {
+    event.stopPropagation();
+    if (event.key === "Escape") { event.preventDefault(); setOpen(false); return; }
+    if (!["ArrowDown", "ArrowUp", "Home", "End"].includes(event.key)) return;
+    const items = Array.from(menuRef.current?.querySelectorAll("button:not(:disabled)") || []);
+    if (!items.length) return;
+    event.preventDefault();
+    const index = items.indexOf(document.activeElement);
+    const next = event.key === "Home" ? 0 : event.key === "End" ? items.length - 1
+      : (index + (event.key === "ArrowDown" ? 1 : -1) + items.length) % items.length;
+    items[next].focus();
+  };
+
+  return { open, pos, menuRef, openAt, close, onMenuKeyDown };
+}
+
+function LikedSongsTile({ onOpen, onPlay }) {
+  const { open, pos, menuRef, openAt, close, onMenuKeyDown } = useTileContextMenu();
+  const { playTrack, addManyToQueue, playManyNext } = usePlayer();
+  const [busy, setBusy] = useState(false);
+
+  const loadLikedTracks = async () => {
+    const data = await api.favorites({ type: "tracks", all: true });
+    const rawTracks = data?.tracks || (Array.isArray(data) ? data : []);
+    const tracks = rawTracks.filter((t) => t && t.available !== false);
+    if (!tracks.length) {
+      toast("No liked tracks yet — click heart to like tracks", "info");
+      return null;
+    }
+    return tracks;
+  };
+
+  const runLiked = async (fn, errLabel) => {
+    if (busy) return;
+    close();
+    setBusy(true);
+    try { await fn(); } catch (err) { toast(`${errLabel}: ${err?.message || "Try again"}`, "error"); }
+    finally { setBusy(false); }
+  };
+
+  const portalTarget = typeof document !== "undefined" ? document.fullscreenElement || document.body : null;
+
+  return (
+    <div className="repeat-item" onContextMenu={openAt}>
+      <button className="repeat-open" onClick={onOpen}>
+        <span className="liked-art"><Heart size={20} strokeWidth={1.5} /></span>
+        <span>Liked songs</span>
+      </button>
+      <button
+        className="repeat-play"
+        aria-label="Play liked songs"
+        onClick={(e) => { e.stopPropagation(); onPlay(); }}
+      >
+        <Play size={14} fill="currentColor" />
+      </button>
+      {open && portalTarget && createPortal(
+        <div
+          ref={menuRef}
+          role="menu"
+          aria-label="Actions for Liked songs"
+          onKeyDown={onMenuKeyDown}
+          onClick={(e) => e.stopPropagation()}
+          onContextMenu={(e) => { e.preventDefault(); e.stopPropagation(); }}
+          className="track-context-menu album-context-menu fixed glass-panel rounded-2xl py-1.5 min-w-[220px] z-[200] shadow-glass border border-white/[0.1] animate-fade-in"
+          style={{ top: pos.top, left: pos.left }}
+        >
+          <div className="track-context-heading album-context-heading">
+            <span className="album-context-title">Liked songs</span>
+            <span className="album-context-artist">Favorites</span>
+          </div>
+          <button type="button" role="menuitem" disabled={busy} className="track-context-action" onClick={(e) => { e.stopPropagation(); close(); onPlay(); }}>
+            <Play size={15} /><span>Play Liked Songs</span>
+          </button>
+          <button type="button" role="menuitem" disabled={busy} className="track-context-action" onClick={(e) => {
+            e.stopPropagation();
+            runLiked(async () => {
+              const tracks = await loadLikedTracks();
+              if (!tracks) return;
+              const mixed = shuffleTracks(tracks);
+              playTrack(mixed[0], mixed);
+            }, "Failed to shuffle liked songs");
+          }}>
+            <Shuffle size={15} /><span>Shuffle Play</span>
+          </button>
+          <button type="button" role="menuitem" disabled={busy} className="track-context-action" onClick={(e) => {
+            e.stopPropagation();
+            runLiked(async () => {
+              const tracks = await loadLikedTracks();
+              if (!tracks) return;
+              playManyNext(tracks);
+              toast("Playing Liked Songs next", "success");
+            }, "Failed to queue liked songs");
+          }}>
+            <ListStart size={15} /><span>Play Next</span>
+          </button>
+          <button type="button" role="menuitem" disabled={busy} className="track-context-action" onClick={(e) => {
+            e.stopPropagation();
+            runLiked(async () => {
+              const tracks = await loadLikedTracks();
+              if (!tracks) return;
+              addManyToQueue(tracks);
+              toast("Added Liked Songs to queue", "success");
+            }, "Failed to queue liked songs");
+          }}>
+            <ListPlus size={15} /><span>Add to Queue</span>
+          </button>
+          <div className="h-px bg-white/[0.06] my-1" />
+          <button type="button" role="menuitem" className="track-context-action" onClick={(e) => { e.stopPropagation(); close(); onOpen(); }}>
+            <Heart size={15} /><span>Open Favorites</span>
+          </button>
+        </div>,
+        portalTarget
+      )}
+    </div>
+  );
+}
+
+function RepeatTile({ item, onOpen, onPlay, onAlbumClick, onArtistClick, onPlayAlbum }) {
+  const album = item.type === "album" ? item.data : null;
+  const track = item.type === "track" ? item.data : null;
+  const { onContextMenu: albumContextMenu, menuElement: albumMenuElement } = useAlbumContextMenu({
+    album,
+    onOpen: onAlbumClick,
+    onPlay: onPlayAlbum,
+    onArtistClick,
+  });
+  const trackMenu = useTileContextMenu();
+  const actions = useAlbumActions();
+  const { addToQueue, playNext } = usePlayer();
+  const { isTrackStarred, toggleFavoriteTrack } = useFavorites();
+  const trackStarred = track?.id != null ? isTrackStarred(track.id) : false;
+  const portalTarget = typeof document !== "undefined" ? document.fullscreenElement || document.body : null;
+
+  return (
+    <div
+      className="repeat-item"
+      onContextMenu={album ? albumContextMenu : track ? trackMenu.openAt : undefined}
+    >
+      <button
+        className="repeat-open"
+        onClick={() => onOpen(item)}
+      >
+        <span className="repeat-art">
+          {item.cover_path ? (
+            <img src={api.coverUrl(item.cover_path)} alt="" />
+          ) : (
+            <Disc size={20} />
+          )}
+        </span>
+        <span title={item.title}>{item.title}</span>
+      </button>
+      <button
+        className="repeat-play"
+        aria-label={`Play ${item.title}`}
+        onClick={(e) => {
+          e.stopPropagation();
+          onPlay(item);
+        }}
+      >
+        <Play size={14} fill="currentColor" />
+      </button>
+      {albumMenuElement}
+      {track && trackMenu.open && portalTarget && createPortal(
+        <div
+          ref={trackMenu.menuRef}
+          role="menu"
+          aria-label={`Actions for ${item.title}`}
+          onKeyDown={trackMenu.onMenuKeyDown}
+          onClick={(e) => e.stopPropagation()}
+          onContextMenu={(e) => { e.preventDefault(); e.stopPropagation(); }}
+          className="track-context-menu album-context-menu fixed glass-panel rounded-2xl py-1.5 min-w-[220px] z-[200] shadow-glass border border-white/[0.1] animate-fade-in"
+          style={{ top: trackMenu.pos.top, left: trackMenu.pos.left }}
+        >
+          <div className="track-context-heading album-context-heading">
+            <span className="album-context-title">{item.title}</span>
+            {track.artist && <span className="album-context-artist">{track.artist}</span>}
+          </div>
+          <button type="button" role="menuitem" className="track-context-action" onClick={(e) => { e.stopPropagation(); trackMenu.close(); onPlay(item); }}>
+            <Play size={15} /><span>Play</span>
+          </button>
+          <button type="button" role="menuitem" className="track-context-action" onClick={(e) => { e.stopPropagation(); trackMenu.close(); playNext(track); }}>
+            <ListStart size={15} /><span>Play Next</span>
+          </button>
+          <button type="button" role="menuitem" className="track-context-action" onClick={(e) => { e.stopPropagation(); trackMenu.close(); addToQueue(track); }}>
+            <ListPlus size={15} /><span>Add to Queue</span>
+          </button>
+          <div className="h-px bg-white/[0.06] my-1" />
+          {actions?.onAddToPlaylist && (
+            <button type="button" role="menuitem" className="track-context-action" onClick={(e) => { e.stopPropagation(); trackMenu.close(); actions.onAddToPlaylist(track); }}>
+              <FolderPlus size={15} /><span>Add to Playlist</span>
+            </button>
+          )}
+          {track.id != null && (
+            <button type="button" role="menuitem" className="track-context-action" onClick={(e) => { e.stopPropagation(); trackMenu.close(); toggleFavoriteTrack(track.id); }}>
+              <Heart size={15} className={trackStarred ? "fill-current" : ""} /><span>{trackStarred ? "Remove from Favorites" : "Like Track"}</span>
+            </button>
+          )}
+          {(track.album_id != null || track.artist) && <div className="h-px bg-white/[0.06] my-1" />}
+          {track.album_id != null && (
+            <button type="button" role="menuitem" className="track-context-action" onClick={(e) => { e.stopPropagation(); trackMenu.close(); onAlbumClick?.({ id: track.album_id, title: track.album, cover_path: track.cover_path }); }}>
+              <Disc size={15} /><span>Go to Album</span>
+            </button>
+          )}
+          {track.artist && (
+            <button type="button" role="menuitem" className="track-context-action" onClick={(e) => { e.stopPropagation(); trackMenu.close(); onArtistClick?.({ id: track.artist_id, name: track.primary_artist || track.artist }); }}>
+              <User size={15} /><span>Go to Artist</span>
+            </button>
+          )}
+        </div>,
+        portalTarget
+      )}
+    </div>
+  );
 }
 
 function AlbumShelf({ albums, minimum = 6, onAlbumClick, onArtistClick, onPlay }) {
@@ -245,6 +521,13 @@ export function HomeView({ onAlbumClick, onArtistClick, onNavigate }) {
     setSpotlightOffset((prev) => prev + 1);
   };
 
+  const { onContextMenu: handleSpotlightContextMenu, menuElement: spotlightContextMenu } = useAlbumContextMenu({
+    album: spotlightAlbum,
+    onOpen: onAlbumClick,
+    onPlay: handlePlayAlbum,
+    onArtistClick,
+  });
+
   // 3. Jump back in (Strictly by last_played_at DESC, fallback to remaining)
   const jumpBackIn = useMemo(() => {
     const source = recentAlbums.length > 0 ? recentAlbums : allAlbumsPool;
@@ -307,59 +590,26 @@ export function HomeView({ onAlbumClick, onArtistClick, onNavigate }) {
           <h2>On repeat</h2>
         </div>
         <div className="repeat-grid">
-          <div className="repeat-item">
-            <button
-              className="repeat-open"
-              onClick={() => onNavigate?.("favorites")}
-            >
-              <span className="liked-art">
-                <Heart size={20} strokeWidth={1.5} />
-              </span>
-              <span>Liked songs</span>
-            </button>
-            <button
-              className="repeat-play"
-              aria-label="Play liked songs"
-              onClick={(e) => {
-                e.stopPropagation();
-                handlePlayLikedSongs();
-              }}
-            >
-              <Play size={14} fill="currentColor" />
-            </button>
-          </div>
+          <LikedSongsTile
+            onOpen={() => onNavigate?.("favorites")}
+            onPlay={handlePlayLikedSongs}
+          />
           {onRepeatItems.map((item) => (
-            <div className="repeat-item" key={item.id}>
-              <button
-                className="repeat-open"
-                onClick={() => handleItemClick(item)}
-              >
-                <span className="repeat-art">
-                  {item.cover_path ? (
-                    <img src={api.coverUrl(item.cover_path)} alt="" />
-                  ) : (
-                    <Disc size={20} />
-                  )}
-                </span>
-                <span title={item.title}>{item.title}</span>
-              </button>
-              <button
-                className="repeat-play"
-                aria-label={`Play ${item.title}`}
-                onClick={(e) => {
-                  e.stopPropagation();
-                  handleItemPlay(item);
-                }}
-              >
-                <Play size={14} fill="currentColor" />
-              </button>
-            </div>
+            <RepeatTile
+              key={item.id}
+              item={item}
+              onOpen={handleItemClick}
+              onPlay={handleItemPlay}
+              onAlbumClick={onAlbumClick}
+              onArtistClick={onArtistClick}
+              onPlayAlbum={handlePlayAlbum}
+            />
           ))}
         </div>
       </section>
 
       {spotlightAlbum && (
-        <section className="album-spotlight">
+        <section className="album-spotlight" onContextMenu={handleSpotlightContextMenu}>
           {spotlightAlbum.cover_path && (
             <div
               className="spotlight-atmosphere"
@@ -453,6 +703,7 @@ export function HomeView({ onAlbumClick, onArtistClick, onNavigate }) {
               <Disc size={80} />
             )}
           </button>
+          {spotlightContextMenu}
         </section>
       )}
 

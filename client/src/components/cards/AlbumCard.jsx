@@ -3,6 +3,7 @@ import { api } from '../../api.js';
 import { useFavorites } from '../../context/FavoritesContext.jsx';
 import { usePlayer } from '../../context/PlayerContext.jsx';
 import { ArtistLinks } from '../common/ArtistLinks.jsx';
+import { useAlbumContextMenu } from './AlbumContextMenu.jsx';
 
 function formatDuration(sec) {
   if (!sec || sec <= 0) return '0:00';
@@ -11,10 +12,17 @@ function formatDuration(sec) {
   return `${m}:${s.toString().padStart(2, '0')}`;
 }
 
-export function AlbumCard({ album, onClick, onPlay, onArtistClick, compact = false }) {
+export function AlbumCard({ album, onClick, onPlay, onArtistClick, onAddToPlaylist, compact = false }) {
   const { isAlbumStarred, toggleFavoriteAlbum } = useFavorites();
   const { currentTrack, isPlaying, togglePlay } = usePlayer();
   const starred = isAlbumStarred(album.id);
+  const { onContextMenu, menuElement } = useAlbumContextMenu({
+    album,
+    onOpen: onClick,
+    onPlay,
+    onArtistClick,
+    onAddToPlaylist,
+  });
 
   const isCurrentAlbum =
     currentTrack &&
@@ -40,15 +48,16 @@ export function AlbumCard({ album, onClick, onPlay, onArtistClick, compact = fal
   return (
     <div
       onClick={() => onClick?.(album)}
+      onContextMenu={onContextMenu}
       className={`shelf-album glass-card group text-left cursor-pointer select-none flex flex-col justify-between ${
-        compact ? 'p-2 rounded-xl' : 'p-3 rounded-2xl'
+        compact ? 'is-compact p-2 rounded-xl' : 'p-3 rounded-2xl'
       }`}
     >
       {/* Artwork container */}
       <div
-        className={`album-artwork aspect-square w-full shrink-0 rounded-xl overflow-hidden bg-surface-900 relative ring-1 ring-white/[0.08] shadow-md ${
-          compact ? 'mb-2' : 'mb-3'
-        }`}
+        className={`album-artwork aspect-square w-full shrink-0 ${
+          compact ? 'rounded-md mb-2' : 'rounded-lg mb-3'
+        } overflow-hidden bg-surface-900 relative ring-1 ring-white/[0.08] shadow-md`}
       >
         {album.cover_path ? (
           <img
@@ -128,6 +137,7 @@ export function AlbumCard({ album, onClick, onPlay, onArtistClick, compact = fal
           {album.duration > 0 && <span className="shrink-0 ml-1">{formatDuration(album.duration)}</span>}
         </div>
       </div>
+      {menuElement}
     </div>
   );
 }

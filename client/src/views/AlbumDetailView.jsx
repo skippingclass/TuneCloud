@@ -5,6 +5,7 @@ import { Fragment, useState, useEffect, useRef, useMemo } from 'react';
 import { Play, Pause, Shuffle, Heart, ArrowLeft, Disc, Clock, Loader2, Maximize2 } from 'lucide-react';
 import { api, onTrackUpdated } from '../api.js';
 import { TrackRow } from '../components/cards/TrackRow.jsx';
+import { useAlbumContextMenu } from '../components/cards/AlbumContextMenu.jsx';
 import { CoverModal } from '../components/modals/CoverModal.jsx';
 import { AnimatedCover } from '../components/common/AnimatedCover.jsx';
 import { MoreByArtist } from '../components/MoreByArtist.jsx';
@@ -134,6 +135,15 @@ export function AlbumDetailView({
     playTrack(shuffled[0], shuffled);
   };
 
+  const { onContextMenu: handleHeroContextMenu, menuElement: heroContextMenu } = useAlbumContextMenu({
+    album: resolvedAlbum,
+    onPlay: handlePlayAll,
+    onArtistClick: onGoToArtist,
+    onAddToPlaylist,
+    tracks,
+    hideOpenAlbum: true,
+  });
+
   return (
     <div className="space-y-6 sm:space-y-8 animate-fade-in">
       {/* Top back button */}
@@ -146,7 +156,10 @@ export function AlbumDetailView({
       </button>
 
       {/* Hero Showcase Card */}
-      <div className="glass-panel p-5 sm:p-8 rounded-3xl border border-white/[0.08] relative overflow-hidden flex flex-col sm:flex-row gap-6 sm:gap-8 items-center sm:items-end">
+      <div
+        onContextMenu={handleHeroContextMenu}
+        className="glass-panel p-5 sm:p-8 rounded-3xl border border-white/[0.08] relative overflow-hidden flex flex-col sm:flex-row gap-6 sm:gap-8 items-center sm:items-end"
+      >
         {/* Ambient cover blur behind */}
         {resolvedAlbum.cover_path && (
           <div
@@ -387,6 +400,7 @@ export function AlbumDetailView({
           onClose={() => setShowCoverModal(false)}
         />
       )}
+      {heroContextMenu}
     </div>
   );
 }

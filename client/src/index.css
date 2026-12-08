@@ -122,7 +122,7 @@
     min-height: 100vh;
   }
   ::selection {
-    background-color: var(--theme-glow);
+    background-color: rgb(var(--theme-primary-rgb) / 0.24);
     color: #ffffff;
   }
   :focus:not(:focus-visible) {

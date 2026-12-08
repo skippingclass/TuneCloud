@@ -1,8 +1,9 @@
-import { Fragment, useEffect, useRef } from 'react';
+import { Fragment, useCallback, useEffect, useLayoutEffect, useRef } from 'react';
 import { Loader2, Mic2, RefreshCw } from 'lucide-react';
 import { usePlayer } from '../../context/PlayerContext.jsx';
 import { useOptionalTheme } from '../../context/ThemeContext.jsx';
 import { useTrackLyrics } from '../../hooks/useTrackLyrics.js';
+import { toast } from '../layout/Toast.jsx';
 import { activeLineIndex, groupWordTokens } from '../../utils/lyrics.js';
 import {
   BLOOM,
@@ -89,6 +90,31 @@ function bgPresence(startMs, endMs, t) {
   return 0.45;
 }
 
+async function copyTextToClipboard(text) {
+  if (!text) return false;
+  try {
+    if (typeof navigator !== 'undefined' && navigator.clipboard?.writeText) {
+      await navigator.clipboard.writeText(text);
+      return true;
+    }
+  } catch {}
+  try {
+    if (typeof document !== 'undefined' && typeof document.execCommand === 'function') {
+      const ta = document.createElement('textarea');
+      ta.value = text;
+      ta.setAttribute('readonly', '');
+      ta.style.position = 'fixed';
+      ta.style.opacity = '0';
+      document.body.appendChild(ta);
+      ta.select();
+      const ok = document.execCommand('copy');
+      document.body.removeChild(ta);
+      return Boolean(ok);
+    }
+  } catch {}
+  return false;
+}
+
 export function LyricsContent({ enabled = true, compact = false, result = null, showSource = true, onOpenTools = null }) {
   const { currentTrack, currentTime, duration, isPlaying, audioRef, streamOffsetRef, seek } = usePlayer();
   const themeCtx = useOptionalTheme();
@@ -106,11 +132,50 @@ export function LyricsContent({ enabled = true, compact = false, result = null, 
   const currentTimeRef = useRef(currentTime);
   currentTimeRef.current = currentTime;
   const applyFrameRef = useRef(null);
+  const lastTrackIdRef = useRef(currentTrack?.id);
+  const needsInitialSnapRef = useRef(false);
+  const suppressSeekRef = useRef(false);
+  const clearSelTimerRef = useRef(null);
   if (!clockRef.current) clockRef.current = new SpicyPlaybackClock();
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     clockRef.current?.reset();
-  }, [currentTrack?.id]);
+    if (lastTrackIdRef.current !== currentTrack?.id) {
+      lastTrackIdRef.current = currentTrack?.id;
+      needsInitialSnapRef.current = true;
+    }
+    if (needsInitialSnapRef.current && scroll.current) {
+      scroll.current.scrollTop = 0;
+      scroll.current.scrollTo?.({ top: 0, behavior: 'instant' });
+    }
+  }, [currentTrack?.id, loading]);
+
+  useEffect(() => () => {
+    if (clearSelTimerRef.current) {
+      clearTimeout(clearSelTimerRef.current);
+      clearSelTimerRef.current = null;
+    }
+  }, []);
+
+  const handleLyricsMouseUp = useCallback(() => {
+    const sel = typeof window !== 'undefined' ? window.getSelection?.() : null;
+    const raw = sel?.toString?.() || '';
+    const text = raw.replace(/\n{3,}/g, '\n\n').trim();
+    if (!text) return;
+    if (sel?.anchorNode && scroll.current && typeof scroll.current.contains === 'function' && !scroll.current.contains(sel.anchorNode)) {
+      return;
+    }
+    suppressSeekRef.current = true;
+    copyTextToClipboard(text).then((ok) => {
+      if (ok) toast('Copied lyrics', 'success');
+    });
+    if (clearSelTimerRef.current) clearTimeout(clearSelTimerRef.current);
+    clearSelTimerRef.current = setTimeout(() => {
+      clearSelTimerRef.current = null;
+      try { window.getSelection?.()?.removeAllRanges?.(); } catch {}
+      suppressSeekRef.current = false;
+    }, 180);
+  }, []);
 
   const activeLineObj = data?.synced && active >= 0 ? data.lines[active] : null;
   const activeIsInterlude = Boolean(activeLineObj?.isInterlude);
@@ -123,18 +188,29 @@ export function LyricsContent({ enabled = true, compact = false, result = null, 
   const groupedActiveTokens = wordBloomActive ? groupWordTokens(activeWordTokens) : null;
   const hasActiveBgAnimation = Boolean(!compact && activeBgGroups && activeBgGroups.length > 0);
 
-  // Scroll smoothly only when the active line changes.
+  // Scroll smoothly only when the active line changes; snap immediately at the top on track change.
   useEffect(() => {
     const line = activeLine.current;
     const container = scroll.current;
-    if (!line || !container) return;
+    if (!container) return;
+    if (!line) {
+      if (needsInitialSnapRef.current && !loading && !empty) {
+        container.scrollTop = 0;
+        container.scrollTo?.({ top: 0, behavior: 'instant' });
+        needsInitialSnapRef.current = false;
+      }
+      return;
+    }
+    const snap = needsInitialSnapRef.current;
+    needsInitialSnapRef.current = false;
     // Scroll only the lyrics. scrollIntoView would also move the docked panel,
     // hiding its artwork every time the active line changes.
-    const top = container.scrollTop + line.getBoundingClientRect().top - container.getBoundingClientRect().top
-      - container.clientHeight / 2 + line.clientHeight / 2;
+    const top = (container.scrollTop || 0) + (line.getBoundingClientRect?.().top || 0) - (container.getBoundingClientRect?.().top || 0)
+      - (container.clientHeight || 0) / 2 + (line.clientHeight || 0) / 2;
+    const targetTop = Number.isFinite(top) ? Math.max(0, top) : 0;
     const reducedMotion = window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
-    container.scrollTo?.({ top: Math.max(0, top), behavior: reducedMotion ? 'instant' : 'smooth' });
-  }, [active, currentTrack?.id, compact, enabled]);
+    container.scrollTo?.({ top: targetTop, behavior: snap || reducedMotion ? 'instant' : 'smooth' });
+  }, [active, currentTrack?.id, compact, enabled, loading, empty]);
 
   // 1:1 Spicy Lyrics Mobile Bloom sweep for lead, background vocals, AND musical interlude dots.
   useEffect(() => {
@@ -296,7 +372,7 @@ export function LyricsContent({ enabled = true, compact = false, result = null, 
         </div>
       ) : (
         <>
-          <div className="lyrics-scroll" ref={scroll}>
+          <div key={currentTrack?.id ?? 'none'} className="lyrics-scroll" ref={scroll} onMouseUp={handleLyricsMouseUp}>
             {data.synced ? data.lines.map((line, index) => {
               const isActive = index === active;
               const dist = active >= 0 ? Math.min(Math.abs(index - active), 5) : 0;
@@ -327,7 +403,24 @@ export function LyricsContent({ enabled = true, compact = false, result = null, 
                   aria-current={isActive ? 'true' : undefined}
                   ref={isActive ? activeLine : null}
                   className={`lyrics-line ${isActive ? 'is-active' : ''} ${active >= 0 && index < active ? 'is-past' : ''} ${line.opposite ? 'is-opposite' : ''}`}
-                  onClick={() => seek(Math.max(0, (line.startMs + offsetMs) / 1000))}
+                  onClick={() => {
+                    if (suppressSeekRef.current) {
+                      suppressSeekRef.current = false;
+                      return;
+                    }
+                    const selText = typeof window !== 'undefined' ? window.getSelection?.()?.toString?.().trim() : '';
+                    if (selText) return;
+                    seek(Math.max(0, (line.startMs + offsetMs) / 1000));
+                  }}
+                  onContextMenu={(event) => {
+                    const text = (line.text || '').trim();
+                    if (!text) return;
+                    event.preventDefault();
+                    event.stopPropagation();
+                    copyTextToClipboard(text).then((ok) => {
+                      if (ok) toast('Copied line', 'success');
+                    });
+                  }}
                   onKeyDown={event => {
                     if (event.key === 'Enter' || event.key === ' ') {
                       event.preventDefault();

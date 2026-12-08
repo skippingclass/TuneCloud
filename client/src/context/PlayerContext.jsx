@@ -778,11 +778,21 @@ export function PlayerProvider({ children, userId = 'local' }) {
     [queueIndex, cancelOutgoingTail, resetListening, setStreamOffset]
   );
 
-  const addManyToQueue = useCallback((tracks) => {
+  const addManyToQueue = useCallback((tracks, nextUp = false) => {
     const available = tracks.filter(isPlayableTrack);
     if (!available.length) return;
-    setQueue((prev) => [...prev, ...available]);
-    setOrder((prev) => [...prev, ...available.map((_, i) => prev.length + i)]);
+    const count = available.length;
+    setQueue((prev) => {
+      const insertAt = nextUp && queueIndex >= 0 ? queueIndex + 1 : prev.length;
+      return [...prev.slice(0, insertAt), ...available, ...prev.slice(insertAt)];
+    });
+    setOrder((prev) => {
+      const insertAt = nextUp && queueIndex >= 0 ? queueIndex + 1 : prev.length;
+      const mapped = prev.map((i) => (i >= insertAt ? i + count : i));
+      const position = nextUp && queueIndex >= 0 ? mapped.indexOf(queueIndex) + 1 : mapped.length;
+      const inserted = available.map((_, i) => insertAt + i);
+      return [...mapped.slice(0, position), ...inserted, ...mapped.slice(position)];
+    });
     if (queueIndex < 0) {
       cancelOutgoingTail();
       restoringRef.current = false;
@@ -791,6 +801,7 @@ export function PlayerProvider({ children, userId = 'local' }) {
       setStreamOffset(0);
       resetListening();
       setCurrentTime(0);
+      setDuration(Number.isFinite(available[0]?.duration) && available[0].duration > 0 ? available[0].duration : 0);
       setQueueIndex(0);
       setPlaybackKey((key) => key + 1);
     }
@@ -1389,6 +1400,7 @@ export function PlayerProvider({ children, userId = 'local' }) {
         addToQueue,
         addManyToQueue,
         playNext: (track) => addToQueue(track, true),
+        playManyNext: (tracks) => addManyToQueue(tracks, true),
         moveInQueue,
         clearUpcoming,
         sleepUntil,
