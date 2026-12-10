@@ -16,6 +16,7 @@ import { createLastfmTracker } from '../utils/lastfm.js';
 import { toast } from '../components/layout/Toast.jsx';
 
 const VOL_KEY = 'tunecloud-volume';
+const PREV_RESTART_THRESHOLD_SEC = 3;
 const PlayerContext = createContext(null);
 
 function canRestartInPlace(el, isTranscoded) {
@@ -101,7 +102,16 @@ export function PlayerProvider({ children, userId = 'local' }) {
   volumeRef.current = volume;
   const mutedRef = useRef(muted);
   mutedRef.current = muted;
+  const currentTimeRef = useRef(saved?.currentTime || 0);
+  currentTimeRef.current = currentTime;
   const getTargetVolume = useCallback(() => (mutedRef.current ? 0 : volumeRef.current), []);
+  const readLivePosition = useCallback(() => {
+    const el = audioRef.current;
+    if (el && ((el.readyState || 0) > 0 || el.currentTime > 0) && Number.isFinite(el.currentTime) && el.currentTime >= 0) {
+      return (streamOffsetRef.current || 0) + el.currentTime;
+    }
+    return currentTimeRef.current || 0;
+  }, []);
 
   // Lazily attach both audio decks to a single shared Web Audio graph so OS audio output
   // stays warm across deck swaps (eliminating ~40–100ms device-open latency on track changes).
@@ -530,23 +540,7 @@ export function PlayerProvider({ children, userId = 'local' }) {
     }
   }, [pickNext, queue, performGaplessSwap, cancelServerSeek, cancelOutgoingTail, resetListening, setStreamOffset]);
 
-  const prev = useCallback(() => {
-    const idx = pickPrev();
-    if (idx >= 0) {
-      cancelServerSeek();
-      cancelOutgoingTail();
-      restoringRef.current = false;
-      pendingSeekRef.current = null;
-      resumeAfterSrcChangeRef.current = null;
-      setStreamOffset(0);
-      resetListening();
-      setCurrentTime(0);
-      setQueueIndex(idx);
-      setPlaybackKey((k) => k + 1);
-    }
-  }, [pickPrev, cancelServerSeek, cancelOutgoingTail, resetListening, setStreamOffset]);
-
-  const seek = useCallback((time) => {
+  const seek = useCallback((time, { immediate = false } = {}) => {
     const el = audioRef.current;
     listeningRef.current.sample = null;
     const safeTime = Number.isFinite(time) ? Math.max(0, time) : 0;
@@ -557,6 +551,7 @@ export function PlayerProvider({ children, userId = 'local' }) {
 
     if (el?.readyState === 0 && !activeStreamProfileRef.current?.transcoded) {
       pendingSeekRef.current = targetTime;
+      currentTimeRef.current = targetTime;
       setCurrentTime(targetTime);
       return;
     }
@@ -577,6 +572,7 @@ export function PlayerProvider({ children, userId = 'local' }) {
 
       if (canNativeSeek) {
         el.currentTime = targetTime;
+        currentTimeRef.current = targetTime;
         setCurrentTime(targetTime);
       } else if (isTranscoded) {
         // Server-side timeOffset seek for uncached live transcoded pipes (or streams already offset).
@@ -597,22 +593,27 @@ export function PlayerProvider({ children, userId = 'local' }) {
             }
             if (shouldResume && liveEl.paused) safePlay(liveEl);
           } else {
+            if (nextOffset === 0) {
+              try { liveEl.currentTime = 0; } catch {}
+            }
             resumeAfterSrcChangeRef.current = shouldResume;
             setStreamOffset(nextOffset);
           }
         };
         cancelServerSeek();
         const elapsed = Date.now() - lastServerSeekAtRef.current;
-        if (elapsed >= 140) {
+        if (immediate || elapsed >= 140) {
           commitServerSeek();
         } else {
           // Preserve playing state across rapid scrub drags and coalesce FFmpeg ?t= spawns.
           resumeAfterSrcChangeRef.current = shouldResume;
           serverSeekTimerRef.current = setTimeout(commitServerSeek, 140);
         }
+        currentTimeRef.current = targetTime;
         setCurrentTime(targetTime);
       } else {
         el.currentTime = targetTime;
+        currentTimeRef.current = targetTime;
         setCurrentTime(targetTime);
       }
 
@@ -630,9 +631,35 @@ export function PlayerProvider({ children, userId = 'local' }) {
         } catch {}
       }
     } else {
+      currentTimeRef.current = targetTime;
       setCurrentTime(targetTime);
     }
   }, [currentTrack?.duration, setStreamOffset, safePlay, cancelServerSeek]);
+
+  const prev = useCallback(() => {
+    if (!currentTrack) return;
+    const pos = readLivePosition();
+    if (pos > PREV_RESTART_THRESHOLD_SEC) {
+      seek(0, { immediate: true });
+      return;
+    }
+    const idx = pickPrev();
+    if (idx >= 0) {
+      cancelServerSeek();
+      cancelOutgoingTail();
+      restoringRef.current = false;
+      pendingSeekRef.current = null;
+      resumeAfterSrcChangeRef.current = null;
+      setStreamOffset(0);
+      resetListening();
+      currentTimeRef.current = 0;
+      setCurrentTime(0);
+      setQueueIndex(idx);
+      setPlaybackKey((k) => k + 1);
+    } else if (pos > 0) {
+      seek(0, { immediate: true });
+    }
+  }, [currentTrack, readLivePosition, seek, pickPrev, cancelServerSeek, cancelOutgoingTail, resetListening, setStreamOffset]);
 
   const clearQueue = useCallback(() => {
     cancelServerSeek();
@@ -905,13 +932,6 @@ export function PlayerProvider({ children, userId = 'local' }) {
   // Keep writes bounded during playback, and flush the exact position on pause/reload/exit.
   const sessionRef = useRef(null);
   sessionRef.current = { queue, queueIndex, currentTime, repeat, shuffle, order, scrobbled: scrobbledRef.current, listenedSeconds: listeningRef.current.seconds, eventId: listeningRef.current.eventId, startedAt: listeningRef.current.startedAt, lastfmConnection: listeningRef.current.lastfmConnection, lastfmQueued: listeningRef.current.lastfmQueued, nowPlayingSent: Boolean(listeningRef.current.nowPlayingSent) };
-  const readLivePosition = useCallback(() => {
-    const el = audioRef.current;
-    if (el && (el.readyState || 0) > 0 && Number.isFinite(el.currentTime) && el.currentTime >= 0) {
-      return (streamOffsetRef.current || 0) + el.currentTime;
-    }
-    return sessionRef.current?.currentTime || 0;
-  }, []);
   const persist = useCallback(() => {
     try {
       const state = sessionRef.current;
@@ -1478,7 +1498,7 @@ export function PlayerProvider({ children, userId = 'local' }) {
         removeFromQueue,
         clearQueue,
         hasNext: pickNext() >= 0,
-        hasPrev: pickPrev() >= 0,
+        hasPrev: Boolean(currentTrack) && (pickPrev() >= 0 || currentTime > 0),
       }}
     >
       {children}

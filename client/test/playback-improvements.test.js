@@ -378,3 +378,70 @@ test('history numbers listening events and activates only the selected repeated 
     await view.unmount();
   }
 });
+
+test('prev restarts current track when past 3 seconds, switches to previous track near start, and restarts first track', async () => {
+  const view = await harness();
+  try {
+    // First track: at 0:00 hasPrev is false, once progressed hasPrev becomes true and prev seeks to 0:00.
+    await React.act(async () => view.player().playTrack(tracks[0], tracks));
+    assert.equal(view.player().hasPrev, false);
+    await React.act(async () => {
+      const audio = view.player().audioRef.current;
+      audio.duration = 120;
+      audio.currentTime = 1.5;
+      audio.dispatchEvent({ type: 'timeupdate' });
+    });
+    assert.equal(view.player().hasPrev, true);
+    await React.act(async () => view.player().prev());
+    assert.equal(view.player().currentTrack.id, 1);
+    assert.equal(view.player().currentTime, 0);
+    assert.equal(view.player().audioRef.current.currentTime, 0);
+    assert.equal(view.player().hasPrev, false);
+
+    // Second track: past 3s -> first prev restarts at 0:00; second prev switches back to track 1.
+    await React.act(async () => view.player().next());
+    assert.equal(view.player().currentTrack.id, 2);
+    await React.act(async () => {
+      const audio = view.player().audioRef.current;
+      audio.duration = 120;
+      audio.currentTime = 14.5;
+      audio.dispatchEvent({ type: 'timeupdate' });
+    });
+    await React.act(async () => view.player().prev());
+    assert.equal(view.player().currentTrack.id, 2);
+    assert.equal(view.player().currentTime, 0);
+    assert.equal(view.player().audioRef.current.currentTime, 0);
+
+    // Clicking prev again while at 0:00 (<= 3s) goes to track 1.
+    await React.act(async () => view.player().prev());
+    assert.equal(view.player().currentTrack.id, 1);
+
+    // On track 2 within first 3s (e.g. 2.5s), a single prev goes straight to track 1.
+    await React.act(async () => view.player().next());
+    await React.act(async () => {
+      const audio = view.player().audioRef.current;
+      audio.duration = 120;
+      audio.currentTime = 2.5;
+      audio.dispatchEvent({ type: 'timeupdate' });
+    });
+    await React.act(async () => view.player().prev());
+    assert.equal(view.player().currentTrack.id, 1);
+
+    // While paused past 3s, prev rewinds to 0:00 without resuming playback.
+    await React.act(async () => view.player().next());
+    await React.act(async () => {
+      const audio = view.player().audioRef.current;
+      audio.duration = 120;
+      audio.currentTime = 25;
+      audio.dispatchEvent({ type: 'timeupdate' });
+      view.player().togglePlay();
+    });
+    assert.equal(view.player().isPlaying, false);
+    await React.act(async () => view.player().prev());
+    assert.equal(view.player().currentTrack.id, 2);
+    assert.equal(view.player().currentTime, 0);
+    assert.equal(view.player().isPlaying, false);
+  } finally {
+    await view.unmount();
+  }
+});
