@@ -18,7 +18,7 @@ export async function fetchTextSafe(url, {
   method = 'GET',
   headers = {},
   body = undefined,
-  redirect = 'follow',
+  redirect = 'error',
   signal = undefined,
 } = {}) {
   const controller = new AbortController();
@@ -129,7 +129,7 @@ export function richLinesToLrc(richLines) {
   const out = [];
   for (const line of richLines) {
     if (!line || !Number.isFinite(line.startMs)) continue;
-    const text = String(line.text || '').trim();
+    const text = String(line.text || '').replace(/\r?\n+/g, ' ').replace(/\s+/g, ' ').trim();
     if (!text) continue;
     out.push(`[${formatLrcTimestamp(line.startMs)}]${text}`);
   }

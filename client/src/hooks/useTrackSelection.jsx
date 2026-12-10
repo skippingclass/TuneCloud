@@ -99,6 +99,7 @@ export function useTrackSelection(tracks, onAddToPlaylist) {
   };
   const toolbarFor = (visibleTracks = tracks) => {
     if (!visibleTracks.length || !bulkMode || !selected.length) return null;
+    if (!visibleTracks.some((track) => ids.has(selectionKey(track)))) return null;
     const allSelected = visibleTracks.every(track => ids.has(selectionKey(track)));
     return <div className={`track-selection-bar has-selection`}
       onKeyDown={event => keyDown(event, null, visibleTracks)}>

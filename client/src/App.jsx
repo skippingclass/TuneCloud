@@ -3,6 +3,7 @@ import { useScrollRestoration } from './hooks/useScrollRestoration.js';
 import { HistoryView } from './views/HistoryView.jsx';
 import { Component, useState, useEffect, useCallback, useMemo, useRef } from 'react';
 import { api, setAuthToken, getAuthToken, onAuthExpired } from './api.js';
+import { clearRecentSearches } from './utils/search.js';
 import { ThemeProvider } from './context/ThemeContext.jsx';
 import { FavoritesProvider } from './context/FavoritesContext.jsx';
 import { PlayerProvider, usePlayer } from './context/PlayerContext.jsx';
@@ -219,7 +220,7 @@ export function parseLocation(pathname, search) {
   return { view: 'home', param: null };
 }
 
-function MainLayout({ user, onLogout }) {
+function MainLayout({ user, onLogout, onSelfPasswordChanged }) {
   const [route, setRoute] = useState(() => parseLocation());
   const [historyDepth, setHistoryDepth] = useState(() => (typeof window !== 'undefined' && window.history ? window.history.state?.idx ?? 0 : 0));
 
@@ -502,7 +503,7 @@ function MainLayout({ user, onLogout }) {
             )}
             {route.view === 'admin' && (
               user?.is_admin ? (
-                <AdminView user={user} />
+                <AdminView user={user} onSelfPasswordChanged={onSelfPasswordChanged} />
               ) : (
                 <div className="max-w-md mx-auto mt-16 glass-panel rounded-2xl p-6 text-center space-y-3 border border-white/[0.08]">
                   <h2 className="text-base font-semibold text-white">Access denied</h2>
@@ -619,6 +620,7 @@ export default function App() {
 
   useEffect(() => {
     return onAuthExpired(() => {
+      clearRecentSearches();
       setSessionNotice('Your session expired. Please sign in again.');
       setAuthToken(null);
       setUser(null);
@@ -654,6 +656,20 @@ export default function App() {
     }
   };
 
+  const handleSelfPasswordChanged = useCallback(() => {
+    clearRecentSearches();
+    setSessionNotice('Your password was updated. Please sign in again.');
+    setAuthToken(null);
+    setUser(null);
+    setAuthError(null);
+    if (typeof window !== 'undefined') {
+      try {
+        sessionStorage.removeItem('tunecloud_redirect');
+        window.history.replaceState({ idx: 0 }, '', '/');
+      } catch {}
+    }
+  }, []);
+
   const handleLogout = useCallback(async () => {
     try {
       await api.logout();
@@ -661,6 +677,7 @@ export default function App() {
     } catch {
       setSessionNotice('Signed out on this device. Server sign-out could not be confirmed.');
     } finally {
+      clearRecentSearches();
       setAuthToken(null);
       setUser(null);
       setAuthError(null);
@@ -717,7 +734,7 @@ export default function App() {
       <ThemeProvider>
         <FavoritesProvider key={user.id}>
           <PlayerProvider key={user.id} userId={user.id}>
-            <MainLayout user={user} onLogout={handleLogout} />
+            <MainLayout user={user} onLogout={handleLogout} onSelfPasswordChanged={handleSelfPasswordChanged} />
           </PlayerProvider>
         </FavoritesProvider>
       </ThemeProvider>

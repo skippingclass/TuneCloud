@@ -78,6 +78,7 @@ CREATE TABLE IF NOT EXISTS users (
   password_hash TEXT NOT NULL,
   is_admin BOOLEAN DEFAULT false,
   subsonic_secret TEXT,
+  auth_version INTEGER NOT NULL DEFAULT 0,
   created_at TIMESTAMP DEFAULT NOW()
 );
 
@@ -162,9 +163,11 @@ CREATE TABLE IF NOT EXISTS play_history (
   id SERIAL PRIMARY KEY,
   user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
   track_id INTEGER NOT NULL REFERENCES tracks(id) ON DELETE CASCADE,
-  played_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+  played_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  event_id UUID
 );
 CREATE INDEX IF NOT EXISTS idx_play_history_user_track ON play_history(user_id, track_id);
+CREATE UNIQUE INDEX IF NOT EXISTS play_history_user_event ON play_history(user_id, event_id);
 
 -- User ratings
 CREATE TABLE IF NOT EXISTS user_ratings (
@@ -176,7 +179,128 @@ CREATE TABLE IF NOT EXISTS user_ratings (
   PRIMARY KEY (user_id, entity_type, entity_id)
 );
 
+-- Subsonic / OpenSubsonic parity tables
+CREATE TABLE IF NOT EXISTS play_queues (
+  user_id INTEGER PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
+  current_track_id INTEGER REFERENCES tracks(id) ON DELETE SET NULL,
+  position_ms INTEGER NOT NULL DEFAULT 0,
+  track_ids INTEGER[] NOT NULL DEFAULT '{}',
+  changed_by TEXT,
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+CREATE TABLE IF NOT EXISTS bookmarks (
+  user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  track_id INTEGER NOT NULL REFERENCES tracks(id) ON DELETE CASCADE,
+  position_ms INTEGER NOT NULL DEFAULT 0,
+  comment TEXT,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  PRIMARY KEY (user_id, track_id)
+);
+CREATE INDEX IF NOT EXISTS idx_bookmarks_user ON bookmarks(user_id);
+
+CREATE TABLE IF NOT EXISTS internet_radio_stations (
+  id SERIAL PRIMARY KEY,
+  name TEXT NOT NULL,
+  stream_url TEXT NOT NULL,
+  homepage_url TEXT,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+CREATE TABLE IF NOT EXISTS podcasts (
+  id SERIAL PRIMARY KEY,
+  url TEXT NOT NULL UNIQUE,
+  title TEXT NOT NULL,
+  description TEXT,
+  cover_url TEXT,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+CREATE TABLE IF NOT EXISTS podcast_episodes (
+  id SERIAL PRIMARY KEY,
+  podcast_id INTEGER NOT NULL REFERENCES podcasts(id) ON DELETE CASCADE,
+  title TEXT NOT NULL,
+  description TEXT,
+  publish_date TIMESTAMPTZ,
+  stream_url TEXT NOT NULL,
+  duration INTEGER NOT NULL DEFAULT 0,
+  status TEXT NOT NULL DEFAULT 'completed',
+  created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+CREATE INDEX IF NOT EXISTS idx_podcast_episodes_podcast ON podcast_episodes(podcast_id);
+
+-- Lyrics cache, per-user preferences, and per-user overrides
+CREATE TABLE IF NOT EXISTS track_lyrics (
+  track_id INT PRIMARY KEY REFERENCES tracks(id) ON DELETE CASCADE,
+  synced BOOLEAN NOT NULL DEFAULT FALSE,
+  type TEXT NOT NULL DEFAULT 'plain',
+  lyrics TEXT NOT NULL,
+  enhanced_lyrics TEXT,
+  source TEXT NOT NULL,
+  provider_meta JSONB,
+  metadata_key TEXT,
+  offset_ms INTEGER NOT NULL DEFAULT 0,
+  manual_override BOOLEAN NOT NULL DEFAULT FALSE,
+  created_at TIMESTAMP WITHOUT TIME ZONE DEFAULT NOW(),
+  updated_at TIMESTAMP WITHOUT TIME ZONE DEFAULT NOW()
+);
+CREATE INDEX IF NOT EXISTS idx_track_lyrics_track_id ON track_lyrics(track_id);
+
+CREATE TABLE IF NOT EXISTS user_lyrics_settings (
+  user_id INT PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
+  sources JSONB NOT NULL,
+  updated_at TIMESTAMP WITHOUT TIME ZONE DEFAULT NOW()
+);
+
+CREATE TABLE IF NOT EXISTS user_track_lyrics (
+  user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  track_id INTEGER NOT NULL REFERENCES tracks(id) ON DELETE CASCADE,
+  synced BOOLEAN,
+  type VARCHAR(20),
+  lyrics TEXT,
+  enhanced_lyrics TEXT,
+  source VARCHAR(30),
+  provider_meta JSONB,
+  offset_ms INTEGER NOT NULL DEFAULT 0,
+  manual_override BOOLEAN NOT NULL DEFAULT FALSE,
+  fetched_at TIMESTAMPTZ,
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  PRIMARY KEY (user_id, track_id)
+);
+CREATE INDEX IF NOT EXISTS idx_user_track_lyrics_track_id ON user_track_lyrics(track_id);
+
+-- Animated album cover lookup cache
+CREATE TABLE IF NOT EXISTS album_motion_covers (
+  album_id INTEGER PRIMARY KEY REFERENCES albums(id) ON DELETE CASCADE,
+  status TEXT NOT NULL DEFAULT 'miss',
+  apple_album_id TEXT,
+  square_m3u8 TEXT,
+  tall_m3u8 TEXT,
+  square_file TEXT,
+  tall_file TEXT,
+  checked_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+CREATE INDEX IF NOT EXISTS idx_album_motion_covers_checked_at ON album_motion_covers(checked_at);
+
+-- Auto-generated installation secrets
+CREATE TABLE IF NOT EXISTS app_secrets (
+  key TEXT PRIMARY KEY,
+  value TEXT NOT NULL,
+  created_at TIMESTAMP WITHOUT TIME ZONE DEFAULT NOW()
+);
+
 -- Last.fm personal connections and durable delivery.
+CREATE TABLE IF NOT EXISTS lastfm_user_credentials (
+  user_id INTEGER PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
+  api_key_encrypted TEXT NOT NULL,
+  api_secret_encrypted TEXT NOT NULL,
+  api_key_hint TEXT NOT NULL,
+  updated_at TIMESTAMPTZ NOT NULL DEFAULT now()
+);
 CREATE TABLE IF NOT EXISTS lastfm_accounts (
   user_id INTEGER PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
   connection_id UUID NOT NULL UNIQUE,
@@ -220,12 +344,15 @@ CREATE TABLE IF NOT EXISTS lastfm_outbox (
   status TEXT NOT NULL DEFAULT 'pending' CHECK (status IN ('pending','sent','ignored','failed')),
   attempts INTEGER NOT NULL DEFAULT 0,
   next_attempt_at TIMESTAMPTZ NOT NULL DEFAULT now(),
+  lease_id UUID,
+  lease_until TIMESTAMPTZ,
   last_error TEXT,
   created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
   updated_at TIMESTAMPTZ NOT NULL DEFAULT now(),
   UNIQUE (user_id, connection_id, event_id)
 );
 CREATE INDEX IF NOT EXISTS lastfm_outbox_pending ON lastfm_outbox(next_attempt_at) WHERE status='pending';
+CREATE INDEX IF NOT EXISTS lastfm_outbox_pending_lease ON lastfm_outbox(next_attempt_at, lease_until) WHERE status='pending';
 CREATE INDEX IF NOT EXISTS lastfm_outbox_user ON lastfm_outbox(user_id, id DESC);
 
 CREATE INDEX IF NOT EXISTS idx_albums_artist_id ON albums(artist_id);

@@ -74,7 +74,7 @@ async function resolveCoverPathToFile(coverPath) {
  */
 export async function resolveArtistCover(artistId, { allowExternal = true, allowAlbumFallback = true } = {}) {
   const id = Number(artistId);
-  if (!Number.isSafeInteger(id) || id <= 0) return null;
+  if (!Number.isSafeInteger(id) || id <= 0 || id > 2147483647) return null;
 
   const cached = await resolveCachedArtistPortrait(id);
   if (cached) return cached;

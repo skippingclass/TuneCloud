@@ -155,7 +155,11 @@ export default async function lastfmRoutes(app, { request = lastfmRequest } = {}
       if (existing && existing.username.toLowerCase() === result.session.name.toLowerCase()) {
         await client.query('UPDATE lastfm_accounts SET username=$2,session_secret=$3,needs_reauth=false WHERE user_id=$1',
           [req.user.id, result.session.name, secret]);
-        await client.query(`UPDATE lastfm_outbox SET next_attempt_at=now() WHERE user_id=$1 AND status='pending'`, [req.user.id]);
+        await client.query(
+          `UPDATE lastfm_outbox SET next_attempt_at=now()
+           WHERE user_id=$1 AND status='pending' AND (lease_until IS NULL OR lease_until <= now())`,
+          [req.user.id]
+        );
       } else {
         // Replacing an account discards its queue. Never deliver it to a different user.
         const kept = settings(existing);
@@ -191,7 +195,9 @@ export default async function lastfmRoutes(app, { request = lastfmRequest } = {}
   for (const kind of ['now-playing', 'scrobble']) app.post(`/api/lastfm/${kind}`, auth, async req => {
     const { creds } = await requireUserCredentials(req);
     const body = req.body || {};
-    if (!Number.isInteger(body.trackId) || body.trackId <= 0 || body.trackId > 2147483647 || !uuid.test(body.eventId || '') || !uuid.test(body.connectionId || '') ||
+    if (!Number.isInteger(body.trackId) || body.trackId <= 0 || body.trackId > 2147483647 ||
+      typeof body.eventId !== 'string' || !uuid.test(body.eventId) ||
+      typeof body.connectionId !== 'string' || !uuid.test(body.connectionId) ||
       !Number.isInteger(body.startedAt) || body.startedAt < 0 || body.startedAt > Math.floor(Date.now() / 1000) + 60 ||
       (kind === 'scrobble' && (!Number.isFinite(body.listenedSeconds) || body.listenedSeconds < 0))) throw fail('Invalid playback event');
 
@@ -217,7 +223,10 @@ export default async function lastfmRoutes(app, { request = lastfmRequest } = {}
       try {
         sessionKey = decryptSession(prep.sessionSecret);
       } catch {
-        await query('UPDATE lastfm_accounts SET needs_reauth=true WHERE user_id=$1 AND connection_id=$2', [req.user.id, body.connectionId]);
+        await query(
+          'UPDATE lastfm_accounts SET needs_reauth=true WHERE user_id=$1 AND connection_id=$2 AND session_secret=$3',
+          [req.user.id, body.connectionId, prep.sessionSecret]
+        );
         return { accepted: false, reason: 'upstream_error' };
       }
       try {
@@ -229,7 +238,10 @@ export default async function lastfmRoutes(app, { request = lastfmRequest } = {}
         return { accepted: true };
       } catch (error) {
         if (error.code === 9) {
-          await query('UPDATE lastfm_accounts SET needs_reauth=true WHERE user_id=$1 AND connection_id=$2', [req.user.id, body.connectionId]);
+          await query(
+            'UPDATE lastfm_accounts SET needs_reauth=true WHERE user_id=$1 AND connection_id=$2 AND session_secret=$3',
+            [req.user.id, body.connectionId, prep.sessionSecret]
+          );
         }
         return { accepted: false, reason: 'upstream_error' };
       }
@@ -260,8 +272,10 @@ export default async function lastfmRoutes(app, { request = lastfmRequest } = {}
   app.post('/api/lastfm/retry', auth, async req => {
     await query(
       `UPDATE lastfm_outbox
-       SET status='pending', next_attempt_at=now(), updated_at=now()
-       WHERE user_id=$1 AND (status='failed' OR (status='pending' AND last_error IS NOT NULL))`,
+       SET status='pending', lease_id=NULL, lease_until=NULL, next_attempt_at=now(), updated_at=now()
+       WHERE user_id=$1
+         AND (status='failed' OR (status='pending' AND last_error IS NOT NULL))
+         AND (lease_until IS NULL OR lease_until <= now())`,
       [req.user.id]
     );
     return { success: true };

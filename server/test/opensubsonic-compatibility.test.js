@@ -78,8 +78,8 @@ test('OpenSubsonic sync, artwork, edition identity and complete tag metadata', {
     const request = (endpoint, params = {}) => app.inject('/rest/' + endpoint + '?' + new URLSearchParams({ ...credentials, ...params }));
     const sub = async (endpoint, params) => { const response = await request(endpoint, params); assert.equal(response.statusCode, 200, response.body); return response.json()['subsonic-response']; };
     const edit = (id, payload) => app.inject({ method: 'PUT', url: `/api/tags/${id}`, headers, payload });
-    const front = await sharp({ create: { width: 120, height: 80, channels: 3, background: '#ff0000' } }).png().toBuffer();
-    const back = await sharp({ create: { width: 120, height: 80, channels: 3, background: '#0000ff' } }).png().toBuffer();
+    const front = await sharp({ create: { width: 240, height: 160, channels: 3, background: '#ff0000' } }).png().toBuffer();
+    const back = await sharp({ create: { width: 240, height: 160, channels: 3, background: '#0000ff' } }).png().toBuffer();
     const make = async (name, tags, pictures = [front]) => {
       const file = path.join(dir, name + '.mp3'); await fs.mkdir(path.dirname(file), { recursive: true });
       await fs.copyFile(new URL('./fixtures/tags/sample.mp3', import.meta.url), file);
@@ -129,7 +129,7 @@ test('OpenSubsonic sync, artwork, edition identity and complete tag metadata', {
       delete process.env.PUBLIC_URL;
       for (let n = 0; n < 305; n++) assert.equal((await app.inject(new URL(artist.artistImageUrl).pathname)).statusCode, 200);
       const small = await request('getCoverArt', { id: `al-${rich.album_id}`, size: '32' });
-      const dimensions = await sharp(small.rawPayload).metadata(); assert.equal(dimensions.width, 32);
+      const dimensions = await sharp(small.rawPayload).metadata(); assert.equal(dimensions.width, 128);
       const listed = (await sub('getArtists')).artists.index.flatMap(i => i.artist); assert.ok(listed.some(a => a.name === 'Simon & Garfunkel'));
     });
     await t.test('feature credits have distinct real artist IDs and rich tags survive import and editing', async () => {

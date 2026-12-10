@@ -18,6 +18,15 @@ import { toast } from '../components/layout/Toast.jsx';
 const VOL_KEY = 'tunecloud-volume';
 const PlayerContext = createContext(null);
 
+function canRestartInPlace(el, isTranscoded) {
+  if (!isTranscoded) return true;
+  try {
+    return Boolean(el?.seekable && el.seekable.length > 0 && el.seekable.start(0) <= 0.1);
+  } catch {
+    return false;
+  }
+}
+
 export function PlayerProvider({ children, userId = 'local' }) {
   const sessionKey = `tunecloud-playback:${userId}`;
   const [saved] = useState(() => readPlaybackSession(sessionKey));
@@ -154,18 +163,29 @@ export function PlayerProvider({ children, userId = 'local' }) {
     tail.cleanup(true);
   }, []);
 
-  useEffect(() => () => {
-    mountedRef.current = false;
-    playRequestIdRef.current += 1;
+  const cancelServerSeek = useCallback(() => {
     if (serverSeekTimerRef.current) {
       clearTimeout(serverSeekTimerRef.current);
       serverSeekTimerRef.current = null;
     }
-    cancelOutgoingTail();
-    const graph = webAudioRef.current;
-    webAudioRef.current = null;
-    try { graph?.ctx?.close?.(); } catch {}
-  }, [cancelOutgoingTail]);
+  }, []);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      playRequestIdRef.current += 1;
+      cancelServerSeek();
+      cancelOutgoingTail();
+      const graph = webAudioRef.current;
+      webAudioRef.current = null;
+      for (const gain of graph?.deckGains || []) {
+        try { gain?.disconnect?.(); } catch {}
+      }
+      try { graph?.master?.disconnect?.(); } catch {}
+      try { graph?.ctx?.close?.(); } catch {}
+    };
+  }, [cancelOutgoingTail, cancelServerSeek]);
 
   useEffect(() => {
     let active = true;
@@ -373,6 +393,7 @@ export function PlayerProvider({ children, userId = 'local' }) {
 
   const selectQueueIndex = useCallback((idx) => {
     if (!Number.isInteger(idx) || idx < 0 || idx >= queue.length || queue[idx].available === false) return;
+    cancelServerSeek();
     cancelOutgoingTail();
     restoringRef.current = false;
     pendingSeekRef.current = null;
@@ -382,7 +403,7 @@ export function PlayerProvider({ children, userId = 'local' }) {
     setCurrentTime(0);
     setQueueIndex(idx);
     setPlaybackKey((k) => k + 1);
-  }, [queue, cancelOutgoingTail, resetListening, setStreamOffset]);
+  }, [queue, cancelServerSeek, cancelOutgoingTail, resetListening, setStreamOffset]);
 
   // True 0ms gapless deck swap: starts the preloaded standby deck at full 100% gain (no attack dip),
   // while letting an auto-ending outgoing deck finish its final ~35ms tail naturally to `ended`.
@@ -415,10 +436,7 @@ export function PlayerProvider({ children, userId = 'local' }) {
     restoringRef.current = false;
     pendingSeekRef.current = null;
     resumeAfterSrcChangeRef.current = null;
-    if (serverSeekTimerRef.current) {
-      clearTimeout(serverSeekTimerRef.current);
-      serverSeekTimerRef.current = null;
-    }
+    cancelServerSeek();
     setStreamOffset(0);
 
     const reqId = ++playRequestIdRef.current;
@@ -490,11 +508,12 @@ export function PlayerProvider({ children, userId = 'local' }) {
     outgoingCleanupRef.current = { cleanup };
 
     return true;
-  }, [cancelOutgoingTail, currentTrack?.id, ensureWebAudio, getTargetVolume, resetListening]);
+  }, [cancelServerSeek, cancelOutgoingTail, currentTrack?.id, ensureWebAudio, getTargetVolume, resetListening, setStreamOffset]);
 
   const next = useCallback(() => {
     const idx = pickNext();
     if (idx >= 0) {
+      cancelServerSeek();
       const nextTrack = queue[idx];
       if (nextTrack && performGaplessSwap(idx, nextTrack, { immediateStopOutgoing: true })) {
         return;
@@ -509,11 +528,12 @@ export function PlayerProvider({ children, userId = 'local' }) {
       setQueueIndex(idx);
       setPlaybackKey((k) => k + 1);
     }
-  }, [pickNext, queue, performGaplessSwap, cancelOutgoingTail, resetListening, setStreamOffset]);
+  }, [pickNext, queue, performGaplessSwap, cancelServerSeek, cancelOutgoingTail, resetListening, setStreamOffset]);
 
   const prev = useCallback(() => {
     const idx = pickPrev();
     if (idx >= 0) {
+      cancelServerSeek();
       cancelOutgoingTail();
       restoringRef.current = false;
       pendingSeekRef.current = null;
@@ -524,7 +544,7 @@ export function PlayerProvider({ children, userId = 'local' }) {
       setQueueIndex(idx);
       setPlaybackKey((k) => k + 1);
     }
-  }, [pickPrev, cancelOutgoingTail, resetListening, setStreamOffset]);
+  }, [pickPrev, cancelServerSeek, cancelOutgoingTail, resetListening, setStreamOffset]);
 
   const seek = useCallback((time) => {
     const el = audioRef.current;
@@ -562,21 +582,26 @@ export function PlayerProvider({ children, userId = 'local' }) {
         // Server-side timeOffset seek for uncached live transcoded pipes (or streams already offset).
         const nextOffset = targetTime < 0.25 ? 0 : targetTime;
         const shouldResume = Boolean(resumeAfterSrcChangeRef.current || !el.paused);
+        const targetTrackId = currentTrackRef.current?.id;
         const commitServerSeek = () => {
           serverSeekTimerRef.current = null;
+          if (!mountedRef.current || currentTrackRef.current?.id !== targetTrackId) return;
+          const liveEl = audioRef.current;
+          if (!liveEl) return;
           lastServerSeekAtRef.current = Date.now();
           if (Math.abs(nextOffset - streamOffsetRef.current) < 0.01) {
-            try { el.currentTime = 0; } catch {}
-            if (shouldResume && el.paused) safePlay(el);
+            if (!canRestartInPlace(liveEl, true) && typeof liveEl.load === 'function') {
+              liveEl.load();
+            } else {
+              try { liveEl.currentTime = 0; } catch {}
+            }
+            if (shouldResume && liveEl.paused) safePlay(liveEl);
           } else {
             resumeAfterSrcChangeRef.current = shouldResume;
             setStreamOffset(nextOffset);
           }
         };
-        if (serverSeekTimerRef.current) {
-          clearTimeout(serverSeekTimerRef.current);
-          serverSeekTimerRef.current = null;
-        }
+        cancelServerSeek();
         const elapsed = Date.now() - lastServerSeekAtRef.current;
         if (elapsed >= 140) {
           commitServerSeek();
@@ -607,13 +632,10 @@ export function PlayerProvider({ children, userId = 'local' }) {
     } else {
       setCurrentTime(targetTime);
     }
-  }, [currentTrack?.duration, setStreamOffset, safePlay]);
+  }, [currentTrack?.duration, setStreamOffset, safePlay, cancelServerSeek]);
 
   const clearQueue = useCallback(() => {
-    if (serverSeekTimerRef.current) {
-      clearTimeout(serverSeekTimerRef.current);
-      serverSeekTimerRef.current = null;
-    }
+    cancelServerSeek();
     cancelOutgoingTail();
     restoringRef.current = false;
     pendingSeekRef.current = null;
@@ -638,10 +660,19 @@ export function PlayerProvider({ children, userId = 'local' }) {
         deckEl.currentTime = 0;
       }
     }
+    const graph = webAudioRef.current;
+    if (graph) {
+      webAudioRef.current = null;
+      for (const gain of graph.deckGains || []) {
+        try { gain?.disconnect?.(); } catch {}
+      }
+      try { graph.master?.disconnect?.(); } catch {}
+      try { graph.ctx?.close?.(); } catch {}
+    }
     if ('mediaSession' in navigator) {
       navigator.mediaSession.playbackState = 'none';
     }
-  }, [cancelOutgoingTail, resetListening]);
+  }, [cancelServerSeek, cancelOutgoingTail, resetListening, setStreamOffset]);
 
   // MediaSession Action Handlers
   useEffect(() => {
@@ -655,7 +686,9 @@ export function PlayerProvider({ children, userId = 'local' }) {
 
     setAction('play', () => safePlay(audioRef.current));
     setAction('pause', () => {
+      cancelServerSeek();
       cancelOutgoingTail();
+      resumeAfterSrcChangeRef.current = null;
       playRequestIdRef.current += 1;
       audioRef.current?.pause();
     });
@@ -693,7 +726,7 @@ export function PlayerProvider({ children, userId = 'local' }) {
       ];
       actions.forEach((act) => setAction(act, null));
     };
-  }, [next, prev, seek, clearQueue, safePlay]);
+  }, [next, prev, seek, clearQueue, safePlay, cancelServerSeek, cancelOutgoingTail]);
 
   const playTrack = useCallback(
     (track, trackList = null) => {
@@ -713,6 +746,7 @@ export function PlayerProvider({ children, userId = 'local' }) {
 
       restoringRef.current = false;
       pendingSeekRef.current = null;
+      cancelServerSeek();
       cancelOutgoingTail();
       setOrder(shuffleOrder(list.length, targetIdx));
       setQueue(list);
@@ -733,7 +767,7 @@ export function PlayerProvider({ children, userId = 'local' }) {
       setDuration(Number.isFinite(activeTrack.duration) && activeTrack.duration > 0 ? activeTrack.duration : 0);
       setPlaybackKey((k) => k + 1);
     },
-    [queue, currentTrack, safePlay, cancelOutgoingTail, resetListening, setStreamOffset]
+    [queue, currentTrack, safePlay, cancelServerSeek, cancelOutgoingTail, resetListening, setStreamOffset]
   );
 
   const togglePlay = useCallback(() => {
@@ -742,12 +776,14 @@ export function PlayerProvider({ children, userId = 'local' }) {
     if (el.paused) {
       safePlay(el);
     } else {
+      cancelServerSeek();
       cancelOutgoingTail();
+      resumeAfterSrcChangeRef.current = null;
       playRequestIdRef.current += 1;
       el.pause();
       setIsPlaying(false);
     }
-  }, [safePlay, cancelOutgoingTail]);
+  }, [safePlay, cancelServerSeek, cancelOutgoingTail]);
 
   const addToQueue = useCallback(
     (track, nextUp = false) => {
@@ -763,6 +799,7 @@ export function PlayerProvider({ children, userId = 'local' }) {
         return [...mapped.slice(0, position), insertAt, ...mapped.slice(position)];
       });
       if (queueIndex === -1) {
+        cancelServerSeek();
         cancelOutgoingTail();
         restoringRef.current = false;
         pendingSeekRef.current = null;
@@ -775,7 +812,7 @@ export function PlayerProvider({ children, userId = 'local' }) {
         setPlaybackKey((k) => k + 1);
       }
     },
-    [queueIndex, cancelOutgoingTail, resetListening, setStreamOffset]
+    [queueIndex, cancelServerSeek, cancelOutgoingTail, resetListening, setStreamOffset]
   );
 
   const addManyToQueue = useCallback((tracks, nextUp = false) => {
@@ -794,6 +831,7 @@ export function PlayerProvider({ children, userId = 'local' }) {
       return [...mapped.slice(0, position), ...inserted, ...mapped.slice(position)];
     });
     if (queueIndex < 0) {
+      cancelServerSeek();
       cancelOutgoingTail();
       restoringRef.current = false;
       pendingSeekRef.current = null;
@@ -805,7 +843,7 @@ export function PlayerProvider({ children, userId = 'local' }) {
       setQueueIndex(0);
       setPlaybackKey((key) => key + 1);
     }
-  }, [queueIndex, cancelOutgoingTail, resetListening, setStreamOffset]);
+  }, [queueIndex, cancelServerSeek, cancelOutgoingTail, resetListening, setStreamOffset]);
 
   const removeFromQueue = useCallback((index) => {
     if (!Number.isInteger(index) || index < 0 || index >= queue.length) return;
@@ -813,6 +851,7 @@ export function PlayerProvider({ children, userId = 'local' }) {
     setOrder((previous) => previous.filter((i) => i !== index).map((i) => i > index ? i - 1 : i));
     setQueue((previous) => previous.filter((_, i) => i !== index));
     if (index === queueIndex) {
+      cancelServerSeek();
       cancelOutgoingTail();
       restoringRef.current = false;
       pendingSeekRef.current = null;
@@ -829,7 +868,7 @@ export function PlayerProvider({ children, userId = 'local' }) {
     } else if (index < queueIndex) {
       setQueueIndex((i) => i - 1);
     }
-  }, [queue.length, queueIndex, pickNext, pickPrev, clearQueue, cancelOutgoingTail, resetListening, setStreamOffset]);
+  }, [queue.length, queueIndex, pickNext, pickPrev, clearQueue, cancelServerSeek, cancelOutgoingTail, resetListening, setStreamOffset]);
 
   const moveInQueue = useCallback((from, to) => {
     if (!Number.isInteger(from) || !Number.isInteger(to) || from === to || from < 0 || to < 0 || from >= queue.length || to >= queue.length) return;
@@ -905,18 +944,21 @@ export function PlayerProvider({ children, userId = 'local' }) {
   useEffect(() => {
     if (typeof sleepUntil !== 'number') return;
     const timer = setTimeout(() => {
+      cancelServerSeek();
       cancelOutgoingTail();
+      resumeAfterSrcChangeRef.current = null;
       playRequestIdRef.current += 1;
       audioRef.current?.pause();
       setIsPlaying(false);
       setSleepUntil(null);
     }, Math.max(0, sleepUntil - Date.now()));
     return () => clearTimeout(timer);
-  }, [sleepUntil, cancelOutgoingTail]);
+  }, [sleepUntil, cancelServerSeek, cancelOutgoingTail]);
 
   // React cleanly when the user changes Audio Quality in Settings without losing playback position or scrobble progress.
   useEffect(() => {
     return onAudioQualityChanged((nextQuality) => {
+      cancelServerSeek();
       const el = audioRef.current;
       const wasPlaying = Boolean(resumeAfterSrcChangeRef.current || (el && !el.paused));
       const pos = readLivePosition();
@@ -941,7 +983,7 @@ export function PlayerProvider({ children, userId = 'local' }) {
       }
       setAudioQuality(nextQuality);
     });
-  }, [currentTrack, streamCapabilities, readLivePosition, setStreamOffset]);
+  }, [currentTrack, streamCapabilities, readLivePosition, setStreamOffset, cancelServerSeek]);
 
   // Preload the next queued track into the standby audio deck for 0ms gapless transitions.
   const nextQueueIndex = pickNext();
@@ -1001,9 +1043,14 @@ export function PlayerProvider({ children, userId = 'local' }) {
 
     const el = audioRef.current;
     if (el) {
-      try {
-        el.currentTime = 0;
-      } catch {}
+      const isTranscoded = Boolean(activeStreamProfileRef.current?.transcoded);
+      if (!canRestartInPlace(el, isTranscoded) && typeof el.load === 'function') {
+        el.load();
+      } else {
+        try {
+          el.currentTime = 0;
+        } catch {}
+      }
       safePlay(el);
     }
   }, [currentTrack?.id, playbackKey, safePlay, resetListening]);
@@ -1012,6 +1059,8 @@ export function PlayerProvider({ children, userId = 'local' }) {
   useEffect(() => {
     const el = audioRef.current;
     if (!el) return;
+
+    const isActiveEl = () => mountedRef.current && el === audioRef.current;
 
     const getEffectiveDuration = () => {
       const offset = streamOffsetRef.current || 0;
@@ -1047,6 +1096,7 @@ export function PlayerProvider({ children, userId = 'local' }) {
     };
 
     const onTime = () => {
+      if (!isActiveEl()) return;
       if (pendingSeekRef.current !== null && el.readyState === 0) return;
       const cur = getEffectivePosition();
       setCurrentTime(cur);
@@ -1089,6 +1139,7 @@ export function PlayerProvider({ children, userId = 'local' }) {
     };
 
     const onMeta = () => {
+      if (!isActiveEl()) return;
       const effDur = getEffectiveDuration();
       if (pendingSeekRef.current !== null && el.readyState !== 0 && effDur > 0) {
         const target = Math.min(pendingSeekRef.current, effDur);
@@ -1123,7 +1174,7 @@ export function PlayerProvider({ children, userId = 'local' }) {
     };
 
     const getNextReadyCandidate = (minReadyState = 3) => {
-      if (el.paused || el.ended || el.seeking || transitionInFlightRef.current) return null;
+      if (!isActiveEl() || el.paused || el.ended || el.seeking || transitionInFlightRef.current) return null;
       if (sleepUntil === 'track' || repeat === 'one') return null;
       const nextIdx = pickNext();
       if (nextIdx < 0) return null;
@@ -1175,7 +1226,7 @@ export function PlayerProvider({ children, userId = 'local' }) {
       clearBackgroundTimer();
       backgroundTimerId = setTimeout(() => {
         backgroundTimerId = null;
-        if (!mountedRef.current || el.paused || el.ended) return;
+        if (!isActiveEl() || el.paused || el.ended) return;
         const fresh = getNextReadyCandidate(3);
         if (!fresh) return;
         const freshLookahead = gaplessLookaheadSec(webAudioRef.current?.ctx);
@@ -1188,7 +1239,9 @@ export function PlayerProvider({ children, userId = 'local' }) {
     };
 
     const onEnd = () => {
+      if (!isActiveEl()) return;
       clearBackgroundTimer();
+      cancelServerSeek();
       onTime();
       resetListening();
       if (sleepUntil === 'track') {
@@ -1204,9 +1257,7 @@ export function PlayerProvider({ children, userId = 'local' }) {
           setCurrentTime(0);
           return;
         }
-        const canRestartInPlace = !activeStreamProfileRef.current?.transcoded
-          || (el.seekable && el.seekable.length > 0 && el.seekable.start(0) <= 0.1);
-        if (!canRestartInPlace && typeof el.load === 'function') {
+        if (!canRestartInPlace(el, Boolean(activeStreamProfileRef.current?.transcoded)) && typeof el.load === 'function') {
           el.load();
         } else {
           try {
@@ -1227,10 +1278,6 @@ export function PlayerProvider({ children, userId = 'local' }) {
         restoringRef.current = false;
         pendingSeekRef.current = null;
         resumeAfterSrcChangeRef.current = null;
-        if (serverSeekTimerRef.current) {
-          clearTimeout(serverSeekTimerRef.current);
-          serverSeekTimerRef.current = null;
-        }
         setStreamOffset(0);
         setCurrentTime(0);
         setQueueIndex(nextIdx);
@@ -1254,7 +1301,7 @@ export function PlayerProvider({ children, userId = 'local' }) {
       if (boundaryRafId || typeof requestAnimationFrame !== 'function') return;
       const tick = () => {
         boundaryRafId = 0;
-        if (!mountedRef.current || el.paused || el.ended) return;
+        if (!isActiveEl() || el.paused || el.ended) return;
         if (checkGaplessBoundary()) return;
         boundaryRafId = requestAnimationFrame(tick);
       };
@@ -1262,16 +1309,19 @@ export function PlayerProvider({ children, userId = 'local' }) {
     };
 
     const onTimeWithGapless = () => {
+      if (!isActiveEl()) return;
       onTime();
       if (!el.paused && !el.ended) armBackgroundGaplessTimer();
     };
     const onPlay = () => {
+      if (!isActiveEl()) return;
       listeningRef.current.sample = { position: getEffectivePosition(), wall: performance.now() };
       setIsPlaying(true);
       startBoundaryWatch();
       armBackgroundGaplessTimer();
     };
     const onPlaying = () => {
+      if (!isActiveEl()) return;
       const listening = listeningRef.current;
       if (!listening.startedAt) listening.startedAt = Math.floor(Date.now() / 1000);
       const trackDur = Number.isFinite(currentTrack?.duration) && currentTrack.duration > 0 ? currentTrack.duration : 0;
@@ -1279,10 +1329,25 @@ export function PlayerProvider({ children, userId = 'local' }) {
       startBoundaryWatch();
       armBackgroundGaplessTimer();
     };
-    const onPause = () => { stopBoundaryWatch(); onTime(); listeningRef.current.sample = null; setIsPlaying(false); };
-    const onSeeking = () => { clearBackgroundTimer(); listeningRef.current.sample = null; };
-    const onSeeked = () => { listeningRef.current.sample = { position: getEffectivePosition(), wall: performance.now() }; if (!el.paused) armBackgroundGaplessTimer(); };
+    const onPause = () => {
+      if (!isActiveEl()) return;
+      stopBoundaryWatch();
+      onTime();
+      listeningRef.current.sample = null;
+      setIsPlaying(false);
+    };
+    const onSeeking = () => {
+      if (!isActiveEl()) return;
+      clearBackgroundTimer();
+      listeningRef.current.sample = null;
+    };
+    const onSeeked = () => {
+      if (!isActiveEl()) return;
+      listeningRef.current.sample = { position: getEffectivePosition(), wall: performance.now() };
+      if (!el.paused) armBackgroundGaplessTimer();
+    };
     const onError = () => {
+      if (!isActiveEl()) return;
       stopBoundaryWatch();
       if (el.error?.code === 1 || !currentTrack) return;
       playRequestIdRef.current += 1;
@@ -1321,7 +1386,7 @@ export function PlayerProvider({ children, userId = 'local' }) {
       el.removeEventListener('pause', onPause);
       el.removeEventListener('error', onError);
     };
-  }, [currentTrack, activeDeck, queue, repeat, pickNext, safePlay, sleepUntil, performGaplessSwap, resetListening, setStreamOffset]);
+  }, [currentTrack, activeDeck, queue, repeat, pickNext, safePlay, sleepUntil, performGaplessSwap, resetListening, setStreamOffset, cancelServerSeek, cancelOutgoingTail]);
 
   const standbyTrack = useMemo(
     () => (standbyTrackId ? queue.find((t) => String(t.id) === String(standbyTrackId)) || null : null),

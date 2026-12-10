@@ -1,7 +1,7 @@
 import crypto from 'crypto';
 import { query } from '../db.js';
 import { verifyPassword, decryptSubsonicSecret, encryptSubsonicSecret, needsSubsonicSecretRefresh } from '../auth.js';
-import { accountLoginAllowed, recordLoginFailure, ipAuthAllowed, recordIpAuthFailure } from '../security.js';
+import { accountLoginAllowed, recordLoginFailure, recordIpAuthFailure, acquireAuthAttemptSlot } from '../security.js';
 import { ErrorCode } from './response.js';
 
 const WRONG = { code: ErrorCode.WRONG_CREDENTIALS, message: 'Wrong username or password.' };
@@ -25,40 +25,45 @@ function decodePassword(p) {
  */
 export async function authenticate(params, clientIp = null) {
   const { u, p, t, s } = params;
-  if (!u || (!p && !(t && s))) {
+  if (typeof u !== 'string' || !u || (!p && !(t && s))) {
     return { error: { code: ErrorCode.MISSING_PARAM, message: 'Required parameter is missing.' } };
   }
 
   const throttled = () => ({ error: { code: ErrorCode.GENERIC, message: 'Too many authentication attempts. Retry shortly.' } });
-  if (!accountLoginAllowed(u) || !ipAuthAllowed(clientIp)) return throttled();
+  const releaseSlot = acquireAuthAttemptSlot(u, clientIp);
+  if (!releaseSlot) return throttled();
   const fail = () => {
     recordLoginFailure(u);
     recordIpAuthFailure(clientIp);
     return { error: WRONG };
   };
 
-  const { rows } = await query(
-    'SELECT id, username, password_hash, is_admin, subsonic_secret FROM users WHERE username = $1',
-    [u]
-  );
-  const user = rows[0];
-  if (!user) return fail();
+  try {
+    const { rows } = await query(
+      'SELECT id, username, password_hash, is_admin, subsonic_secret FROM users WHERE username = $1',
+      [u]
+    );
+    const user = rows[0];
+    if (!user) return fail();
 
-  if (t && s) {
-    const password = decryptSubsonicSecret(user.subsonic_secret);
-    if (password === null) {
-      console.warn(`Subsonic token auth for "${u}" failed: no subsonic secret stored. Log in to the web UI once to enable it.`);
-      return { error: { code: ErrorCode.GENERIC, message: 'Log in to the web UI once to refresh Subsonic authentication.' } };
+    if (t && s) {
+      const password = decryptSubsonicSecret(user.subsonic_secret);
+      if (password === null) {
+        recordIpAuthFailure(clientIp);
+        return { error: { code: ErrorCode.GENERIC, message: 'Log in to the web UI once to refresh Subsonic authentication.' } };
+      }
+      const expected = crypto.createHash('md5').update(password + s).digest('hex');
+      if (!safeEqualHex(t, expected)) return accountLoginAllowed(u) ? fail() : throttled();
+    } else {
+      const clear = decodePassword(String(p));
+      if (Buffer.byteLength(clear) > 72 || !(await verifyPassword(clear, user.password_hash))) return fail();
+      if (needsSubsonicSecretRefresh(user.subsonic_secret, clear)) {
+        await query('UPDATE users SET subsonic_secret = $1 WHERE id = $2', [encryptSubsonicSecret(clear), user.id]);
+      }
     }
-    const expected = crypto.createHash('md5').update(password + s).digest('hex');
-    if (!safeEqualHex(t, expected)) return accountLoginAllowed(u) ? fail() : throttled();
-  } else {
-    const clear = decodePassword(String(p));
-    if (Buffer.byteLength(clear) > 72 || !(await verifyPassword(clear, user.password_hash))) return fail();
-    if (needsSubsonicSecretRefresh(user.subsonic_secret, clear)) {
-      await query('UPDATE users SET subsonic_secret = $1 WHERE id = $2', [encryptSubsonicSecret(clear), user.id]);
-    }
+
+    return { user: { id: user.id, username: user.username, is_admin: user.is_admin } };
+  } finally {
+    releaseSlot();
   }
-
-  return { user: { id: user.id, username: user.username, is_admin: user.is_admin } };
 }

@@ -46,6 +46,21 @@ function validateHashObject(result) {
   return { contentHash: result.contentHash, audioHash: result.audioHash, audioPayloadSize: result.audioPayloadSize };
 }
 
+const MIN_INT64 = -(1n << 63n);
+const MAX_UINT64 = (1n << 64n) - 1n;
+
+function normalizeInt64Id(value) {
+  if (value === null) return null;
+  if (typeof value !== 'string' || !/^-?\d+$/.test(value)) return undefined;
+  try {
+    const big = BigInt(value);
+    if (big < MIN_INT64 || big > MAX_UINT64) return undefined;
+    return BigInt.asIntN(64, big).toString();
+  } catch {
+    return undefined;
+  }
+}
+
 function validateResult(op, result, root, expectedBatchLength = 0) {
   if (!object(result)) throw new Error('result must be an object');
   if (op === 'hash') return validateHashObject(result);
@@ -63,11 +78,13 @@ function validateResult(op, result, root, expectedBatchLength = 0) {
     }
     const relative = path.relative(root, file.path);
     const decimalOrNull = value => value === null || (typeof value === 'string' && /^\d+$/.test(value));
+    const dev = normalizeInt64Id(file.dev);
+    const ino = normalizeInt64Id(file.ino);
     if (!relative || relative === '..' || relative.startsWith(`..${path.sep}`) || path.isAbsolute(relative) ||
         !AUDIO_EXTENSIONS.has(path.extname(file.path).toLowerCase()) || seen.has(file.path) ||
         !Number.isSafeInteger(file.size) || file.size < 0 ||
         typeof file.mtimeMs !== 'number' || !Number.isFinite(file.mtimeMs) || Math.abs(file.mtimeMs) > 8.64e15 ||
-        !decimalOrNull(file.dev) || !decimalOrNull(file.ino) ||
+        dev === undefined || ino === undefined ||
         !Number.isSafeInteger(file.nlink) || file.nlink < 0 ||
         !decimalOrNull(file.birthtimeMs) || (file.birthtimeMs !== null &&
           (!Number.isSafeInteger(Number(file.birthtimeMs)) || Number(file.birthtimeMs) <= 0))) {
@@ -76,7 +93,7 @@ function validateResult(op, result, root, expectedBatchLength = 0) {
     seen.add(file.path);
     return {
       path: file.path, size: file.size, mtime: new Date(file.mtimeMs),
-      dev: file.dev, ino: file.ino, nlink: file.nlink, birthtimeMs: file.birthtimeMs,
+      dev, ino, nlink: file.nlink, birthtimeMs: file.birthtimeMs,
     };
   });
 }

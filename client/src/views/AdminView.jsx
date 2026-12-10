@@ -16,7 +16,7 @@ import { api } from '../api.js';
 import { toast } from '../components/layout/Toast.jsx';
 import { useDialog } from '../hooks/useDialog.js';
 
-export function AdminView({ user: currentUser }) {
+export function AdminView({ user: currentUser, onSelfPasswordChanged }) {
   const isAdmin = Boolean(currentUser?.is_admin);
   const [users, setUsers] = useState([]);
   const [loading, setLoading] = useState(isAdmin);
@@ -37,6 +37,7 @@ export function AdminView({ user: currentUser }) {
   // Delete user confirmation modal
   const [deleteModalUser, setDeleteModalUser] = useState(null);
   const [deleteLoading, setDeleteLoading] = useState(false);
+  const [togglingUserId, setTogglingUserId] = useState(null);
 
   const mountedRef = useRef(true);
   const loadAbortRef = useRef(null);
@@ -165,6 +166,7 @@ export function AdminView({ user: currentUser }) {
       closePasswordModal();
       if (isSelf) {
         toast('Your password was updated. Please sign in again.', 'info');
+        onSelfPasswordChanged?.();
       } else {
         toast(`Password updated for "${targetUsername}"`, 'success');
         loadUsers();
@@ -172,18 +174,21 @@ export function AdminView({ user: currentUser }) {
     } catch (err) {
       toast(err.message || 'Failed to update password', 'error');
     } finally {
-      setChangePasswordLoading(false);
+      if (mountedRef.current) setChangePasswordLoading(false);
     }
   };
 
   const handleToggleAdmin = async (targetUser) => {
+    if (togglingUserId !== null) return;
     if (targetUser.id === currentUser?.id && targetUser.is_admin) {
       toast('Cannot remove admin privileges from yourself', 'error');
       return;
     }
     const nextState = !targetUser.is_admin;
+    setTogglingUserId(targetUser.id);
     try {
       await api.adminToggleAdmin(targetUser.id, nextState);
+      if (!mountedRef.current) return;
       toast(
         nextState
           ? `Granted administrator role to "${targetUser.username}"`
@@ -192,7 +197,10 @@ export function AdminView({ user: currentUser }) {
       );
       loadUsers();
     } catch (err) {
+      if (!mountedRef.current) return;
       toast(err.message || 'Failed to update admin role', 'error');
+    } finally {
+      if (mountedRef.current) setTogglingUserId(null);
     }
   };
 
@@ -354,7 +362,7 @@ export function AdminView({ user: currentUser }) {
                     {/* Toggle Admin */}
                     <button
                       onClick={() => handleToggleAdmin(u)}
-                      disabled={isCurrent && u.is_admin}
+                      disabled={(isCurrent && u.is_admin) || togglingUserId !== null}
                       title={
                         isCurrent && u.is_admin
                           ? 'Cannot remove admin rights from yourself'

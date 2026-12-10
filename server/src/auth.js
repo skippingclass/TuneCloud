@@ -38,6 +38,9 @@ export async function ensureJwtSecret() {
   const secret = rows[0]?.value || generated;
   setRuntimeJwtSecret(secret);
   console.log('JWT_SECRET not set — using auto-generated secret persisted in database');
+  if (process.env.NODE_ENV === 'production' && !(process.env.SUBSONIC_ENCRYPTION_KEY || '').trim()) {
+    console.warn('[Security] SUBSONIC_ENCRYPTION_KEY and JWT_SECRET are unset; reversible Subsonic credentials are encrypted with a database-stored key. Configure SUBSONIC_ENCRYPTION_KEY via environment variable in production.');
+  }
   return secret;
 }
 

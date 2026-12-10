@@ -22,11 +22,12 @@ test('LRC expands repeated timestamps, groups simultaneous vocals, and keeps pau
 });
 
 test('LRC supports positive and negative offset, BOM/CRLF, stable sorting and empty input', () => {
-  assert.deepEqual(parseLrc('\uFEFF[offset:-1500]\r\n[00:03]Later\r\n[00:01]Early', 5), [
+  assert.deepEqual(parseLrc('\uFEFF[offset:+1500]\r\n[00:03]Later\r\n[00:01]Early', 5), [
     { startMs: 0, endMs: 1500, text: 'Early' },
     { startMs: 1500, endMs: 5000, text: 'Later' },
   ]);
-  assert.equal(parseLrc('[offset:+200]\n[00:01:50]Line')[0].startMs, 1700);
+  assert.equal(parseLrc('[offset:+200]\n[00:01:50]Line')[0].startMs, 1300);
+  assert.equal(parseLrc('[offset:-200]\n[00:01:50]Line')[0].startMs, 1700);
   assert.deepEqual(parseLrc(null), []);
   assert.deepEqual(parseLrc('[ar:Artist]\nUntimed text'), []);
   assert.equal(activeLineIndex([], 1), -1);

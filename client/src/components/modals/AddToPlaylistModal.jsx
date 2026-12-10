@@ -16,6 +16,14 @@ export function AddToPlaylistModal({ track, onClose, onPlaylistCreated }) {
   const [newPlaylistName, setNewPlaylistName] = useState('');
   const [creating, setCreating] = useState(false);
   const createInputRef = useRef(null);
+  const mountedRef = useRef(true);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
 
   useEffect(() => {
     const controller = new AbortController();
@@ -49,22 +57,22 @@ export function AddToPlaylistModal({ track, onClose, onPlaylistCreated }) {
   }, [showCreateInput]);
 
   const handleAddToPlaylist = async (playlist) => {
-    if (addingId || !trackIds.length) return;
+    if (addingId || creating || !trackIds.length) return;
     setAddingId(playlist.id);
     try {
       await api.addTracksToPlaylist(playlist.id, trackIds);
       toast(`Added to "${playlist.name}"`, 'success');
-      onClose();
+      if (mountedRef.current) onClose();
     } catch (err) {
       toast(`Failed to add: ${err.message}`, 'error');
-      setAddingId(null);
+      if (mountedRef.current) setAddingId(null);
     }
   };
 
   const handleCreateAndAdd = async (e) => {
     e.preventDefault();
     const name = newPlaylistName.trim();
-    if (!name || creating) return;
+    if (!name || creating || addingId) return;
 
     setCreating(true);
     try {
@@ -73,12 +81,14 @@ export function AddToPlaylistModal({ track, onClose, onPlaylistCreated }) {
         trackIds,
       });
       toast(`Created "${name}" and added ${trackIds.length} tracks`, 'success');
-      onPlaylistCreated?.(created);
-      onClose();
+      if (mountedRef.current) {
+        onPlaylistCreated?.(created);
+        onClose();
+      }
     } catch (err) {
       toast(`Failed to create playlist: ${err.message}`, 'error');
     } finally {
-      setCreating(false);
+      if (mountedRef.current) setCreating(false);
     }
   };
 
@@ -152,7 +162,7 @@ export function AddToPlaylistModal({ track, onClose, onPlaylistCreated }) {
               />
               <button
                 type="submit"
-                disabled={creating || !newPlaylistName.trim()}
+                disabled={creating || Boolean(addingId) || !newPlaylistName.trim()}
                 className="btn-accent px-3 py-1.5 text-xs font-semibold rounded-xl shrink-0 flex items-center gap-1.5 disabled:opacity-50"
               >
                 {creating ? <Loader2 className="w-3 h-3 animate-spin" /> : 'Create'}
@@ -190,7 +200,7 @@ export function AddToPlaylistModal({ track, onClose, onPlaylistCreated }) {
               return (
                 <button
                   key={pl.id}
-                  disabled={isAdding}
+                  disabled={Boolean(addingId) || creating}
                   onClick={() => handleAddToPlaylist(pl)}
                   className="w-full flex items-center justify-between p-2 rounded-xl hover:bg-white/[0.06] transition-colors text-left group"
                 >

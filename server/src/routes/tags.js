@@ -4,7 +4,14 @@ import crypto from 'node:crypto';
 import { parseFile } from 'music-metadata';
 import { query, getClient } from '../db.js';
 import { requireAuth, requireAdmin } from '../auth.js';
-import { extractLeadingArtist, computeFileHashes, refreshAlbumsMetadata } from '../scanner.js';
+import {
+  extractLeadingArtist,
+  computeFileHashes,
+  refreshAlbumsMetadata,
+  toBigIntStr,
+  roundBigIntMtime,
+  roundBigIntBirthtimeMs,
+} from '../scanner.js';
 import { EDITABLE_TAG_FORMATS, writeAudioTags } from '../tag-writer.js';
 import { readMetadata, saveTrackMetadata, albumReleaseKey } from '../metadata.js';
 import { extractAllMissingCovers, extractCoverForTrack } from '../cover.js';
@@ -104,7 +111,7 @@ export default async function tagRoutes(fastify) {
       }
       return await withTrackLock(`path:${lockPath}`, async () => {
         const client = await getClient();
-        let staged, backup, filePath, replaced = false, committed = false;
+        let staged, backup, filePath, replaced = false, committed = false, releaseErr;
         try {
           await client.query('BEGIN');
           const { rows } = await client.query('SELECT file_path, artist_id, album_id FROM tracks WHERE id = $1 FOR UPDATE', [trackId]);
@@ -159,7 +166,7 @@ export default async function tagRoutes(fastify) {
           await fs.copyFile(filePath, backup);
           await fs.rename(staged, filePath);
           replaced = true;
-          const finalStat = await fs.stat(filePath);
+          const finalStat = await fs.stat(filePath, { bigint: true });
           await client.query(
             `UPDATE tracks
              SET dev = $1,
@@ -168,16 +175,16 @@ export default async function tagRoutes(fastify) {
                  mtime = $4
              WHERE id = $5`,
             [
-              Number.isSafeInteger(finalStat.dev) ? String(Math.trunc(finalStat.dev)) : null,
-              Number.isSafeInteger(finalStat.ino) ? String(Math.trunc(finalStat.ino)) : null,
-              Number.isFinite(finalStat.birthtimeMs) && finalStat.birthtimeMs > 0 ? String(Math.round(finalStat.birthtimeMs)) : null,
-              finalStat.mtime,
+              toBigIntStr(finalStat.dev),
+              toBigIntStr(finalStat.ino),
+              roundBigIntBirthtimeMs(finalStat),
+              roundBigIntMtime(finalStat),
               trackId,
             ]
           );
           const { rows: updated } = await client.query('SELECT album_id FROM tracks WHERE id = $1', [trackId]);
           await refreshAlbumsMetadata(client, new Set([rows[0].album_id, updated[0]?.album_id]), { transactionActive: true });
-          await client.query('DELETE FROM track_lyrics WHERE track_id = $1 AND NOT COALESCE(manual_override, false)', [trackId]);
+          await client.query('DELETE FROM track_lyrics WHERE track_id = $1', [trackId]);
           await client.query('COMMIT');
           committed = true;
           // Refresh art after releasing DB row locks; an artwork failure must never
@@ -188,7 +195,11 @@ export default async function tagRoutes(fastify) {
           } catch (error) { req.log.error({ code: error.code }, 'Artwork refresh failed after tag update'); }
           return { success: true };
         } catch (err) {
-          await client.query('ROLLBACK').catch(() => {});
+          try {
+            await client.query('ROLLBACK');
+          } catch (rollbackErr) {
+            releaseErr = rollbackErr;
+          }
           if (replaced) {
             // Compensate filesystem changes when the database transaction fails; keep replaced=true if restore fails so backup isn't deleted.
             try {
@@ -203,7 +214,7 @@ export default async function tagRoutes(fastify) {
           return reply.status(status).send({ error: status === 403 ? 'Music library is read-only or tag editing is not permitted' :
             status === 404 ? 'Audio file not found' : err.statusCode ? err.message : 'Failed to update tags; no changes saved' });
         } finally {
-          client.release();
+          client.release(releaseErr);
           // Keep the backup if recovery itself failed.
           if (staged) await fs.unlink(staged).catch(() => {});
           if (backup && !replaced) await fs.unlink(backup).catch(() => {});

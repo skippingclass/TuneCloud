@@ -6,13 +6,15 @@ const MAX_RESPONSE_BYTES = 512 * 1024;
 const ISRC_RE = /^[A-Z]{2}[A-Z0-9]{3}\d{7}$/i;
 const inFlight = new Map();
 
+const MAX_META_LEN = 512;
+
 function normalized(value) {
-  return String(value || '').normalize('NFKC').toLocaleLowerCase()
+  return String(value || '').slice(0, MAX_META_LEN).normalize('NFKC').toLocaleLowerCase()
     .replace(/[^\p{L}\p{N}]+/gu, ' ').trim();
 }
 
 function titleKey(title) {
-  return normalized(cleanTrackTitle(title).replace(/\([^)]*remaster[^)]*\)|\[[^\]]*remaster[^\]]*\]/gi, ''));
+  return normalized(cleanTrackTitle(title).replace(/\([^()]*remaster[^()]*\)|\[[^[\]]*remaster[^[\]]*\]/gi, ''));
 }
 
 function versionKey(title) {

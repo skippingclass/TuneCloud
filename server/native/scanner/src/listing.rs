@@ -101,8 +101,8 @@ fn audio_file_slow(path: &Path, physical_root: &Path) -> io::Result<Option<(Audi
     let size = metadata.len();
     #[cfg(unix)]
     let (dev, ino, nlink, mtime_ms) = (
-        Some(metadata.dev().to_string()),
-        Some(metadata.ino().to_string()),
+        Some((metadata.dev() as i64).to_string()),
+        Some((metadata.ino() as i64).to_string()),
         metadata.nlink(),
         node_date_millis(metadata.mtime(), metadata.mtime_nsec()),
     );
@@ -166,8 +166,8 @@ fn regular_audio_file_statx(
                 path: path_str,
                 size,
                 mtime_ms,
-                dev: Some(dev.to_string()),
-                ino: Some(raw.stx_ino.to_string()),
+                dev: Some((dev as i64).to_string()),
+                ino: Some((raw.stx_ino as i64).to_string()),
                 nlink,
                 birthtime_ms: format_birthtime(btime),
             }))
@@ -185,8 +185,8 @@ fn regular_audio_file_statx(
                 path: path_str,
                 size,
                 mtime_ms,
-                dev: Some((raw.st_dev as u64).to_string()),
-                ino: Some((raw.st_ino as u64).to_string()),
+                dev: Some((raw.st_dev as i64).to_string()),
+                ino: Some((raw.st_ino as i64).to_string()),
                 nlink,
                 birthtime_ms: None,
             }))

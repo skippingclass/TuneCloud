@@ -12,13 +12,15 @@ const INSTRUMENTAL_RE = /(\b(?:instrumental|karaoke)\b|伴奏)/i;
 const SLOWED_RE = /\b(slowed(?:\s*\+\s*reverb)?|slowed\s+down|chopped\s+and\s+screwed)\b/i;
 const SPED_UP_RE = /\b(sped\s+up|speed\s+up|nightcore)\b/i;
 
-const BRACKET_RE = /\s*[([（【]([^)\]）】]+)[)\]）】]/g;
-const BRACKET_VERSION_REMOVE_RE = /\s*[([（【][^)\]）】]*(?:\b(?:live|concert|en\s+vivo|unplugged|acoustic|piano\s+version|strings?\s+version|orchestral|remix|club\s+mix|extended\s+mix|dance\s+mix|vip|dub|instrumental|karaoke|slowed(?:\s*\+\s*reverb)?|slowed\s+down|chopped\s+and\s+screwed|sped\s+up|speed\s+up|nightcore)\b|现场|現場|伴奏)[^)\]）】]*[)\]）】]/gi;
-const DASH_VERSION_RE = /\s+[-–—−]\s+(.*(?:\b(?:live|concert|en\s+vivo|unplugged|acoustic|piano\s+version|strings?\s+version|orchestral|remix|club\s+mix|extended\s+mix|dance\s+mix|vip|dub|instrumental|karaoke|slowed|sped\s+up|speed\s+up|nightcore)\b|现场|現場|伴奏).*)$/i;
+const MAX_META_LEN = 512;
+const BRACKET_RE = /\s*[([（【]([^([（【)\]）】]+)[)\]）】]/g;
+const VERSION_KEYWORD_RE = /(?:\b(?:live|concert|en\s+vivo|unplugged|acoustic|piano\s+version|strings?\s+version|orchestral|remix|club\s+mix|extended\s+mix|dance\s+mix|vip|dub|instrumental|karaoke|slowed(?:\s*\+\s*reverb)?|slowed\s+down|chopped\s+and\s+screwed|sped\s+up|speed\s+up|nightcore)\b|现场|現場|伴奏)/i;
+const BRACKET_VERSION_REMOVE_RE = /\s*[([（【][^([（【)\]）】]*(?:\b(?:live|concert|en\s+vivo|unplugged|acoustic|piano\s+version|strings?\s+version|orchestral|remix|club\s+mix|extended\s+mix|dance\s+mix|vip|dub|instrumental|karaoke|slowed(?:\s*\+\s*reverb)?|slowed\s+down|chopped\s+and\s+screwed|sped\s+up|speed\s+up|nightcore)\b|现场|現場|伴奏)[^([（【)\]）】]*[)\]）】]/gi;
+const DASH_SEP_RE = /\s+[-–—−]\s+/g;
 const TRAILING_VERSION_RE = /\s+\b(acoustic|remix|instrumental|slowed|sped\s+up|nightcore)\b(?:\s+(?:version|mix|edit))?$|\s+\blive\s+(?:version|recording|session|at\s+.+|in\s+.+|from\s+.+)$/i;
-const FEATURE_WITH_RE = /\s*[([（【]\s*(?:feat|ft|with)\.?\s[^)\]）】]*[)\]）】]/gi;
-const OFFICIAL_BRACKET_RE = /\s*[([（【][^)\]）】]*(?:official|官方|video|audio|mv|m\/v|lyrics?|visuali[sz]er|hd|hq|4k|clip)[^)\]）】]*[)\]）】]/gi;
-const EDITION_BRACKET_RE = /\s*[([（【][^)\]）】]*(?:re-?master(?:ed)?|deluxe(?:\s+edition)?|anniversary(?:\s+edition)?|original\s+mix|album\s+version|single\s+version|bonus\s+track)[^)\]）】]*[)\]）】]/gi;
+const FEATURE_WITH_RE = /\s*[([（【]\s*(?:feat|ft|with)\.?\s[^([（【)\]）】]*[)\]）】]/gi;
+const OFFICIAL_BRACKET_RE = /\s*[([（【][^([（【)\]）】]*(?:official|官方|video|audio|mv|m\/v|lyrics?|visuali[sz]er|hd|hq|4k|clip)[^([（【)\]）】]*[)\]）】]/gi;
+const EDITION_BRACKET_RE = /\s*[([（【][^([（【)\]）】]*(?:re-?master(?:ed)?|deluxe(?:\s+edition)?|anniversary(?:\s+edition)?|original\s+mix|album\s+version|single\s+version|bonus\s+track)[^([（【)\]）】]*[)\]）】]/gi;
 const EDITION_DASH_RE = /\s+[-–—−]\s+(?:\d{4}\s+)?(?:re-?master(?:ed)?|deluxe(?:\s+edition)?|anniversary(?:\s+edition)?|original\s+mix|album\s+version|single\s+version|bonus\s+track)\b.*$/i;
 
 export function normalizePunctuationAndWhitespace(str) {
@@ -76,7 +78,7 @@ function inspectAndExtractVersion(text, ver) {
 }
 
 export function normalizeTitleWithVersion(title) {
-  let t = String(title || '').trim();
+  let t = String(title || '').slice(0, MAX_META_LEN).trim();
   const ver = {
     isLive: false,
     isAcoustic: false,
@@ -92,10 +94,15 @@ export function normalizeTitleWithVersion(title) {
   }
   t = t.replace(BRACKET_VERSION_REMOVE_RE, '');
 
-  const dashMatch = t.match(DASH_VERSION_RE);
-  if (dashMatch) {
-    inspectAndExtractVersion(dashMatch[1], ver);
-    t = t.replace(DASH_VERSION_RE, '');
+  DASH_SEP_RE.lastIndex = 0;
+  let dashSep;
+  while ((dashSep = DASH_SEP_RE.exec(t)) !== null) {
+    const suffix = t.slice(dashSep.index + dashSep[0].length);
+    if (VERSION_KEYWORD_RE.test(suffix)) {
+      inspectAndExtractVersion(suffix, ver);
+      t = t.slice(0, dashSep.index);
+      break;
+    }
   }
 
   const trailingMatch = t.match(TRAILING_VERSION_RE);

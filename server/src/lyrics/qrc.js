@@ -183,7 +183,7 @@ export function decryptQrcHex(hexStr) {
 const XML_CONTENT_RE = /LyricContent="([\s\S]*?)"/;
 const OFFSET_RE = /^\[offset:(-?\d+)\]/i;
 const LINE_RE = /^\[(\d+),(\d+)\](.*)$/;
-const TOKEN_RE = /(.*?)\((\d+),(\d+)\)/g;
+const STAMP_RE = /\((\d+),(\d+)\)/g;
 
 export function qrcToTtml(qrcText) {
   let content = String(qrcText || '');
@@ -220,12 +220,14 @@ export function qrcToTtml(qrcText) {
     const rest = lm[3];
 
     const tokens = [];
-    TOKEN_RE.lastIndex = 0;
+    STAMP_RE.lastIndex = 0;
+    let cursor = 0;
     let tm;
-    while ((tm = TOKEN_RE.exec(rest)) !== null) {
-      const text = tm[1];
-      const wStart = Number(tm[2]);
-      const wDur = Number(tm[3]);
+    while ((tm = STAMP_RE.exec(rest)) !== null) {
+      const text = rest.slice(cursor, tm.index);
+      cursor = STAMP_RE.lastIndex;
+      const wStart = Number(tm[1]);
+      const wDur = Number(tm[2]);
       if (!text.trim() || !Number.isSafeInteger(wStart) || !Number.isSafeInteger(wDur)) continue;
       const startMs = Math.max(0, wStart + offset);
       tokens.push({

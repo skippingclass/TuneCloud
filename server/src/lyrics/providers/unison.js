@@ -57,10 +57,19 @@ export async function fetchUnisonLyrics(meta, opts = {}) {
   const target = prepareTrackMeta(meta);
   if (!target.title) return null;
   const base = (opts.apiBase || DEFAULT_BASE).replace(/\/+$/, '');
+  const baseTimeout = Math.max(500, Number(opts.timeoutMs) || 5000);
+  const deadline = Date.now() + Math.max(baseTimeout, 4500) * 2;
+  const remainingOpts = () => {
+    const remaining = deadline - Date.now();
+    if (remaining <= 0) return null;
+    return { ...opts, timeoutMs: Math.min(baseTimeout, remaining) };
+  };
 
   // 1. Direct lookup
+  const directOpts = remainingOpts();
+  if (!directOpts) return null;
   const directQs = new URLSearchParams({ song: target.title, artist: target.artist });
-  const direct = await fetchJsonSafe(`${base}/lyrics?${directQs}`, opts);
+  const direct = await fetchJsonSafe(`${base}/lyrics?${directQs}`, directOpts);
   const directObj = direct?.data && typeof direct.data === 'object' ? direct.data : null;
   if (directObj && validateExactLookupMetadata(target, directObj.song, directObj.artist, extractDurationMs(directObj))) {
     const parsed = parseUnisonPayload(directObj, target.durationMs);
@@ -68,14 +77,18 @@ export async function fetchUnisonLyrics(meta, opts = {}) {
   }
 
   // 2. Search fallback
+  const searchOpts = remainingOpts();
+  if (!searchOpts) return null;
   const kw = `${target.artist} ${target.title}`.trim();
-  const search = await fetchJsonSafe(`${base}/lyrics/search?${new URLSearchParams({ q: kw })}`, opts);
+  const search = await fetchJsonSafe(`${base}/lyrics/search?${new URLSearchParams({ q: kw })}`, searchOpts);
   const list = Array.isArray(search?.data) ? search.data : (Array.isArray(search) ? search : []);
-  for (const item of list) {
+  for (const item of list.slice(0, 5)) {
+    const detailOpts = remainingOpts();
+    if (!detailOpts) break;
     const idStr = String(item?.id || '').trim();
     if (!idStr || !/^[a-zA-Z0-9_-]+$/.test(idStr)) continue;
     if (matchCandidate(target, item.song, item.artist, extractDurationMs(item))) {
-      const detail = await fetchJsonSafe(`${base}/lyrics/${encodeURIComponent(idStr)}`, opts);
+      const detail = await fetchJsonSafe(`${base}/lyrics/${encodeURIComponent(idStr)}`, detailOpts);
       const detailObj = detail?.data && typeof detail.data === 'object' ? detail.data : null;
       if (detailObj && validateExactLookupMetadata(target, detailObj.song, detailObj.artist, extractDurationMs(detailObj))) {
         const parsed = parseUnisonPayload(detailObj, target.durationMs);

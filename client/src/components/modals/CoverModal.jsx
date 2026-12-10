@@ -3,12 +3,20 @@ import { useDialog } from '../../hooks/useDialog.js';
 import { createPortal } from 'react-dom';
 import { X, ExternalLink } from 'lucide-react';
 import { api } from '../../api.js';
+import { cssUrl, safeDisplayUrl } from '../../utils/css.js';
 import { AnimatedCover } from '../common/AnimatedCover.jsx';
 
 export function resolveCoverModalUrl(coverPath) {
-  if (!coverPath) return null;
-  if (/^(?:https?:|data:|blob:)/i.test(coverPath)) return coverPath;
-  return api.coverUrl(coverPath);
+  if (typeof coverPath !== 'string' || !coverPath.trim()) return null;
+  const trimmed = coverPath.trim();
+  if (/^(?:https?:|blob:|data:)/i.test(trimmed)) {
+    return safeDisplayUrl(trimmed, { allowDataImage: true });
+  }
+  if (/^[a-zA-Z][a-zA-Z0-9+.-]*:/.test(trimmed)) {
+    return null;
+  }
+  const resolved = api.coverUrl(trimmed);
+  return safeDisplayUrl(resolved);
 }
 
 export function computeCoverModalBoxStyle(dimensions) {
@@ -54,7 +62,7 @@ export function CoverModal({ albumId, coverPath, title, artist, year, onClose })
       {/* Ambient background glow of the cover */}
       <div
         className="absolute inset-0 bg-cover bg-center opacity-25 filter blur-3xl pointer-events-none"
-        style={{ backgroundImage: `url(${url})` }}
+        style={{ backgroundImage: cssUrl(url) }}
       />
 
       {/* Main modal container */}
@@ -77,16 +85,18 @@ export function CoverModal({ albumId, coverPath, title, artist, year, onClose })
           </div>
 
           <div className="flex items-center gap-2 shrink-0">
-            <a
-              href={url}
-              target="_blank"
-              rel="noopener noreferrer"
-              aria-label="Open full size"
-              className="p-2 text-surface-300 hover:text-white glass-panel rounded-xl hover:bg-white/[0.08] transition-colors"
-              title="Open full size"
-            >
-              <ExternalLink className="w-4 h-4" />
-            </a>
+            {!url.startsWith('data:') && (
+              <a
+                href={url}
+                target="_blank"
+                rel="noopener noreferrer"
+                aria-label="Open full size"
+                className="p-2 text-surface-300 hover:text-white glass-panel rounded-xl hover:bg-white/[0.08] transition-colors"
+                title="Open full size"
+              >
+                <ExternalLink className="w-4 h-4" />
+              </a>
+            )}
 
             <button
               onClick={onClose}

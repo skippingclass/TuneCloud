@@ -19,7 +19,7 @@ export function SleepTimer({ compact = false, className = '' }) {
   const [portalTarget, setPortalTarget] = useState(() => (typeof document !== 'undefined' ? document.fullscreenElement || document.body : null));
   const descriptionId = useId();
   const trigger = useRef(null);
-  const dialog = useDialog(open, () => setOpen(false));
+  const dialog = useDialog(open, () => setOpen(false), portalTarget);
   useEffect(() => {
     if (typeof sleepUntil !== 'number') return;
     setNow(Date.now());
@@ -54,6 +54,9 @@ export function SleepTimer({ compact = false, className = '' }) {
     };
   }, [open, placePanel]);
   const toggle = () => {
+    if (typeof document !== 'undefined') {
+      setPortalTarget(document.fullscreenElement || document.body);
+    }
     placePanel();
     setOpen(value => !value);
   };

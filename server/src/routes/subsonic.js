@@ -106,18 +106,39 @@ function setNowPlaying(userId, username, trackId) {
   nowPlayingState.set(userId, { trackId, username, startedAt: now });
 }
 
+const MAX_PLAY_QUEUE_IDS = 5000;
+const MAX_SCROBBLE_IDS = 500;
+const MAX_STAR_IDS = 1000;
+const MAX_SUBSONIC_OFFSET = 2147483647;
+
+function parseOffsetParam(v) {
+  const n = parseInt(v, 10);
+  if (!Number.isFinite(n) || Number.isNaN(n) || n < 0) return 0;
+  return Math.min(n, MAX_SUBSONIC_OFFSET);
+}
+
 function parseId(v) {
   if (v === undefined || v === null || v === '') return null;
   const s = String(v);
   return /^[1-9]\d*$/.test(s) && Number(s) <= 2147483647 ? Number(s) : NaN;
 }
 
-function parseIdList(v) {
+function parseIdList(v, { max = MAX_STAR_IDS, unique = false } = {}) {
   if (v === undefined || v === null || v === '') return [];
   const items = Array.isArray(v) ? v : String(v).split(',');
-  return items
-    .map((s) => Number(String(s).trim()))
-    .filter((n) => Number.isSafeInteger(n) && n > 0 && n <= 2147483647);
+  const out = [];
+  const seen = unique ? new Set() : null;
+  for (const raw of items) {
+    const n = Number(String(raw).trim());
+    if (!Number.isSafeInteger(n) || n <= 0 || n > 2147483647) continue;
+    if (seen) {
+      if (seen.has(n)) continue;
+      seen.add(n);
+    }
+    out.push(n);
+    if (max && out.length > max) return out;
+  }
+  return out;
 }
 
 function playlistSongIds(value) {
@@ -211,6 +232,7 @@ function getSafeLyricsCandidate(filePath, ext) {
 
 async function loadTrackLyrics(filePath, trackId = null, userId = null) {
   let userOffsetMs = 0;
+  let hasUserRow = false;
 
   // 1. Check per-user manual override and timing offset first (excluding Spicy Lyrics per ToS).
   if (trackId && userId) {
@@ -222,6 +244,7 @@ async function loadTrackLyrics(filePath, trackId = null, userId = null) {
       );
       const userRow = rows[0];
       if (userRow) {
+        hasUserRow = true;
         userOffsetMs = Number(userRow.offset_ms || 0) || 0;
         if (userRow.manual_override && userRow.lyrics?.trim() && userRow.source !== 'spicy_lyrics') {
           if (userRow.synced) {
@@ -289,7 +312,7 @@ async function loadTrackLyrics(filePath, trackId = null, userId = null) {
       );
       const cached = rows[0];
       if (cached?.lyrics?.trim()) {
-        const effOffset = userOffsetMs || Number(cached.offset_ms || 0) || 0;
+        const effOffset = hasUserRow ? userOffsetMs : (Number(cached.offset_ms || 0) || 0);
         if (cached.synced) {
           const parsed = parseLrc(cached.lyrics, effOffset);
           if (parsed.lines.length) return { ...parsed, offsetMs: effOffset };
@@ -402,25 +425,33 @@ async function resolveCoverPath(rawId) {
     }
   }
   if ((m = id.match(/^al-(\d+)$/))) {
-    const { rows } = await query('SELECT cover_path FROM albums WHERE id = $1', [m[1]]);
+    const albumId = parseId(m[1]);
+    if (!Number.isInteger(albumId)) return null;
+    const { rows } = await query('SELECT cover_path FROM albums WHERE id = $1', [albumId]);
     return rows[0]?.cover_path || null;
   }
   if ((m = id.match(/^tr-(\d+)$/))) {
+    const trackId = parseId(m[1]);
+    if (!Number.isInteger(trackId)) return null;
     const { rows } = await query(
       'SELECT COALESCE(t.cover_path, al.cover_path) AS cover_path FROM tracks t LEFT JOIN albums al ON t.album_id = al.id WHERE t.id = $1 AND t.missing_since IS NULL',
-      [m[1]]
+      [trackId]
     );
     return rows[0]?.cover_path || null;
   }
   if ((m = id.match(/^ar-(\d+)$/))) {
-    return resolveArtistCover(m[1]);
+    const artistId = parseId(m[1]);
+    if (!Number.isInteger(artistId)) return null;
+    return resolveArtistCover(artistId);
   }
   if (/^\d+$/.test(id)) {
-    const al = await query('SELECT cover_path FROM albums WHERE id = $1', [id]);
+    const numId = parseId(id);
+    if (!Number.isInteger(numId)) return null;
+    const al = await query('SELECT cover_path FROM albums WHERE id = $1', [numId]);
     if (al.rows[0]?.cover_path) return al.rows[0].cover_path;
     const tr = await query(
       'SELECT COALESCE(t.cover_path, al.cover_path) AS cover_path FROM tracks t LEFT JOIN albums al ON t.album_id = al.id WHERE t.id = $1 AND t.missing_since IS NULL',
-      [id]
+      [numId]
     );
     return tr.rows[0]?.cover_path || null;
   }
@@ -829,8 +860,9 @@ export default async function subsonicRoutes(fastify) {
       });
     }
 
-    // 2. Legacy fallback for numeric album ID
-    const numId = parseId(rawId);
+    // 2. Explicit album directory ID ('al-<id>') or legacy fallback for numeric album ID
+    const albumPrefixMatch = rawId.match(/^al-(\d+)$/);
+    const numId = parseId(albumPrefixMatch ? albumPrefixMatch[1] : rawId);
     if (Number.isNaN(numId) || numId <= 0) {
       return notFound(reply, req, 'Directory');
     }
@@ -850,7 +882,7 @@ export default async function subsonicRoutes(fastify) {
 
     return sendOk(reply, req, {
       directory: {
-        id: String(numId),
+        id: albumPrefixMatch ? `al-${numId}` : String(numId),
         name: album.title,
         parent: String(MUSIC_FOLDER_ID),
         child: rows.map(formatSong),
@@ -868,8 +900,7 @@ export default async function subsonicRoutes(fastify) {
     if (Number.isNaN(size) || size < 1) size = 10;
     if (size > 500) size = 500;
 
-    let offset = parseInt(params.offset, 10);
-    if (Number.isNaN(offset) || offset < 0) offset = 0;
+    const offset = parseOffsetParam(params.offset);
 
     const normType = type.toLowerCase();
     const whereClauses = [
@@ -962,7 +993,10 @@ export default async function subsonicRoutes(fastify) {
     const { rows } = await query(sql, queryParams);
     return sendOk(reply, req, {
       [listKey]: {
-        album: rows.map(formatAlbum),
+        album: rows.map((row) => {
+          const formatted = formatAlbum(row);
+          return listKey === 'albumList' ? { ...formatted, id: `al-${row.id}` } : formatted;
+        }),
       },
     });
   };
@@ -989,8 +1023,7 @@ export default async function subsonicRoutes(fastify) {
     if (Number.isNaN(count) || count < 1) count = 50;
     if (count > 500) count = 500;
 
-    let offset = parseInt(params.offset, 10);
-    if (Number.isNaN(offset) || offset < 0) offset = 0;
+    const offset = parseOffsetParam(params.offset);
 
     const sql = `
       ${songSelectSql(req.subsonicUser.id)}
@@ -1011,9 +1044,12 @@ export default async function subsonicRoutes(fastify) {
 
   endpoint('star', async (req, reply, params) => {
     const userId = req.subsonicUser.id;
-    const trackIds = parseIdList(params.id);
-    const albumIds = parseIdList(params.albumId);
-    const artistIds = parseIdList(params.artistId);
+    const trackIds = parseIdList(params.id, { max: MAX_STAR_IDS, unique: true });
+    const albumIds = parseIdList(params.albumId, { max: MAX_STAR_IDS, unique: true });
+    const artistIds = parseIdList(params.artistId, { max: MAX_STAR_IDS, unique: true });
+    if (trackIds.length > MAX_STAR_IDS || albumIds.length > MAX_STAR_IDS || artistIds.length > MAX_STAR_IDS) {
+      return sendError(reply, req, ErrorCode.GENERIC, `Too many IDs (max ${MAX_STAR_IDS})`);
+    }
 
     if (trackIds.length > 0) {
       await query(
@@ -1045,9 +1081,12 @@ export default async function subsonicRoutes(fastify) {
 
   endpoint('unstar', async (req, reply, params) => {
     const userId = req.subsonicUser.id;
-    const trackIds = parseIdList(params.id);
-    const albumIds = parseIdList(params.albumId);
-    const artistIds = parseIdList(params.artistId);
+    const trackIds = parseIdList(params.id, { max: MAX_STAR_IDS, unique: true });
+    const albumIds = parseIdList(params.albumId, { max: MAX_STAR_IDS, unique: true });
+    const artistIds = parseIdList(params.artistId, { max: MAX_STAR_IDS, unique: true });
+    if (trackIds.length > MAX_STAR_IDS || albumIds.length > MAX_STAR_IDS || artistIds.length > MAX_STAR_IDS) {
+      return sendError(reply, req, ErrorCode.GENERIC, `Too many IDs (max ${MAX_STAR_IDS})`);
+    }
 
     if (trackIds.length > 0) {
       await query('DELETE FROM user_starred_tracks WHERE user_id = $1 AND track_id = ANY($2::int[])', [userId, trackIds]);
@@ -1123,9 +1162,9 @@ export default async function subsonicRoutes(fastify) {
     const artistCount = count('artistCount');
     const albumCount = count('albumCount');
     const songCount = count('songCount');
-    const artistOffset = Math.max(parseInt(params.artistOffset, 10) || 0, 0);
-    const albumOffset = Math.max(parseInt(params.albumOffset, 10) || 0, 0);
-    const songOffset = Math.max(parseInt(params.songOffset, 10) || 0, 0);
+    const artistOffset = parseOffsetParam(params.artistOffset);
+    const albumOffset = parseOffsetParam(params.albumOffset);
+    const songOffset = parseOffsetParam(params.songOffset);
 
     const artistParams = [req.subsonicUser.id];
     const artistWhere = q ? buildSearchPredicate(['a.name'], q, artistParams) : 'TRUE';
@@ -1389,6 +1428,9 @@ export default async function subsonicRoutes(fastify) {
       .map((item) => String(item).trim())
       .filter(Boolean);
     if (idTokens.length === 0) return missing(reply, req, 'id');
+    if (idTokens.length > MAX_SCROBBLE_IDS) {
+      return sendError(reply, req, ErrorCode.GENERIC, `Too many scrobble IDs (max ${MAX_SCROBBLE_IDS})`);
+    }
 
     const songIds = idTokens.map(parseId);
     if (songIds.some((id) => id === null || Number.isNaN(id))) {
@@ -1554,7 +1596,10 @@ export default async function subsonicRoutes(fastify) {
       await query('DELETE FROM play_queues WHERE user_id = $1', [req.subsonicUser.id]);
       return sendOk(reply, req);
     }
-    const trackIds = parseIdList(rawIds);
+    const trackIds = parseIdList(rawIds, { max: MAX_PLAY_QUEUE_IDS, unique: false });
+    if (trackIds.length > MAX_PLAY_QUEUE_IDS) {
+      return sendError(reply, req, ErrorCode.GENERIC, `Play queue exceeds maximum size (${MAX_PLAY_QUEUE_IDS})`);
+    }
     if (trackIds.length === 0) return notFound(reply, req, 'Song');
 
     const currentTrackId = parseId(params.current);
@@ -1606,13 +1651,14 @@ export default async function subsonicRoutes(fastify) {
       });
     }
 
+    const boundedTrackIds = queue.track_ids.slice(0, MAX_PLAY_QUEUE_IDS);
     const { rows: songs } = await query(
       `${songSelectSql(req.subsonicUser.id)} WHERE t.id = ANY($1::int[]) AND t.missing_since IS NULL`,
-      [queue.track_ids]
+      [boundedTrackIds]
     );
 
     const songMap = new Map(songs.map((s) => [Number(s.id), s]));
-    const orderedSongs = queue.track_ids.map((id) => songMap.get(Number(id))).filter(Boolean);
+    const orderedSongs = boundedTrackIds.map((id) => songMap.get(Number(id))).filter(Boolean);
     const activeCurrent =
       queue.current_track_id != null && songMap.has(Number(queue.current_track_id))
         ? queue.current_track_id
@@ -1704,8 +1750,10 @@ export default async function subsonicRoutes(fastify) {
   endpoint('getRandomSongs', async (req, reply, params) => {
     const size = Math.min(Math.max(parseInt(params.size, 10) || 10, 1), 500);
     const genre = params.genre ? String(params.genre).trim() : null;
-    const fromYear = params.fromYear != null && params.fromYear !== '' ? parseInt(params.fromYear, 10) : null;
-    const toYear = params.toYear != null && params.toYear !== '' ? parseInt(params.toYear, 10) : null;
+    const rawFrom = params.fromYear != null && params.fromYear !== '' ? parseInt(params.fromYear, 10) : null;
+    const rawTo = params.toYear != null && params.toYear !== '' ? parseInt(params.toYear, 10) : null;
+    const fromYear = Number.isInteger(rawFrom) && rawFrom >= 0 && rawFrom <= 9999 ? rawFrom : null;
+    const toYear = Number.isInteger(rawTo) && rawTo >= 0 && rawTo <= 9999 ? rawTo : null;
 
     const conds = ['t.missing_since IS NULL'];
     const values = [size];
@@ -1907,7 +1955,7 @@ export default async function subsonicRoutes(fastify) {
     const entries = [
       ...activeEntries,
       ...rows
-        .filter((r) => !activeEntries.length || r.id !== activeEntries[0].id)
+        .filter((r) => !activeEntries.length || String(r.id) !== activeEntries[0].id)
         .map((r) => {
           const minutesAgo = Math.max(0, Math.round((Date.now() - new Date(r.played_at).getTime()) / 60000));
           return {

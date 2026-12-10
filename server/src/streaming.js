@@ -115,7 +115,23 @@ function createAudioReadStream(filePath, { start, end }, patchOffsets) {
   return fileStream.pipe(patcher);
 }
 
+function isDisconnected(req, reply) {
+  return Boolean(
+    req?.raw?.aborted
+    || req?.raw?.destroyed
+    || reply?.raw?.destroyed
+    || reply?.raw?.closed
+    || reply?.raw?.writableEnded
+  );
+}
+
 export function pipeWithTracking(fileStream, res) {
+  if (!res || res.destroyed || res.closed || res.writableEnded) {
+    if (fileStream && !fileStream.destroyed) {
+      fileStream.destroy();
+    }
+    return;
+  }
   streamOpened();
   let bytes = 0;
   let done = false;
@@ -213,6 +229,10 @@ async function serveValidatedFile(req, reply, filePath, fileSize, format, extraH
   const patchOffsets = !isHead && (format || '').toLowerCase() === 'flac' && (!range || !range.invalid)
     ? await findEmptyMimeFlacPictureOffsets(filePath, fileSize)
     : [];
+
+  if (isDisconnected(req, reply)) {
+    return;
+  }
 
   reply.hijack();
 
@@ -332,6 +352,7 @@ export async function sendTrackAudio(req, reply, track, rawParams = {}, opts = {
   const isHead = req.method === 'HEAD';
   if (isHead) {
     const est = estimateTranscodedBytes(track.duration, plan.bitrate, plan.timeOffset);
+    if (isDisconnected(req, reply)) return;
     reply.hijack();
     reply.raw.writeHead(200, mergeReplyHeaders(reply, {
       'Content-Type': plan.profile.contentType,
@@ -354,6 +375,11 @@ export async function sendTrackAudio(req, reply, track, rawParams = {}, opts = {
   };
   req.raw.on('aborted', onDisconnect);
   reply.raw.on('close', onDisconnect);
+
+  if (isDisconnected(req, reply)) {
+    detachDisconnect();
+    return;
+  }
 
   // 2. Safari/iOS prefix range probe (e.g. Range: bytes=0-1) on a cacheable track:
   // wait for single-flight transcode to finish into /tmp so we can return a real 206 Partial Content.
@@ -411,6 +437,12 @@ export async function sendTrackAudio(req, reply, track, rawParams = {}, opts = {
     // Do not set an inexact HTTP Content-Length on a chunked live pipe (VBR size mismatch breaks HTTP/1.1).
     const est = estimateTranscodedBytes(track.duration, plan.bitrate, plan.timeOffset);
     if (est) responseHeaders['X-Estimated-Content-Length'] = String(est);
+  }
+
+  if (isDisconnected(req, reply) || controller.signal.aborted) {
+    live.abort();
+    detachDisconnect();
+    return;
   }
 
   reply.hijack();

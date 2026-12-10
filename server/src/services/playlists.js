@@ -15,7 +15,17 @@ export async function lockPlaylist(client, id, user) {
     [id, user.id, Boolean(user.is_admin)]);
   if (!rows.length) throw badRequest('Playlist not found or access denied', 404);
 }
+export const MAX_PLAYLIST_TRACKS = 10000;
 export async function appendTracks(client, playlistId, trackIds) {
+  if (!trackIds.length) return;
+  const { rows } = await client.query(
+    'SELECT COUNT(*)::int AS count FROM playlist_tracks WHERE playlist_id = $1',
+    [playlistId]
+  );
+  const currentCount = rows[0]?.count || 0;
+  if (currentCount + trackIds.length > MAX_PLAYLIST_TRACKS) {
+    throw badRequest(`Playlist cannot exceed ${MAX_PLAYLIST_TRACKS} tracks`);
+  }
   await checkTracks(client, trackIds);
   await client.query(`INSERT INTO playlist_tracks (playlist_id, track_id, track_order)
     SELECT $1, track_id, (SELECT COALESCE(MAX(track_order), 0) FROM playlist_tracks WHERE playlist_id = $1) + position::int

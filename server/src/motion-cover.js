@@ -619,6 +619,38 @@ async function resolveCachedMotionFile(filename) {
   }
 }
 
+const MAX_CONCURRENT_MOTION_LOOKUPS = 3;
+const MAX_MOTION_LOOKUP_WAITERS = 12;
+const MAX_CONCURRENT_MOTION_DOWNLOADS = 2;
+const MAX_MOTION_DOWNLOAD_WAITERS = 8;
+
+function createSemaphore(maxConcurrent, maxWaiters) {
+  let active = 0;
+  const waiters = [];
+  const release = () => {
+    active = Math.max(0, active - 1);
+    const next = waiters.shift();
+    if (!next) return;
+    active += 1;
+    Promise.resolve().then(next.fn).then(next.resolve, next.reject).finally(release);
+  };
+  return (fn) => {
+    if (active < maxConcurrent) {
+      active += 1;
+      return Promise.resolve().then(fn).finally(release);
+    }
+    if (waiters.length >= maxWaiters) {
+      return Promise.resolve(null);
+    }
+    return new Promise((resolve, reject) => {
+      waiters.push({ resolve, reject, fn });
+    });
+  };
+}
+
+const withMotionLookupSlot = createSemaphore(MAX_CONCURRENT_MOTION_LOOKUPS, MAX_MOTION_LOOKUP_WAITERS);
+const withMotionDownloadSlot = createSemaphore(MAX_CONCURRENT_MOTION_DOWNLOADS, MAX_MOTION_DOWNLOAD_WAITERS);
+
 async function ensureVariantCached(albumId, variant, m3u8Url, existingFilename, fetchImpl = fetch) {
   if (!m3u8Url) return null;
   if (existingFilename) {
@@ -631,7 +663,7 @@ async function ensureVariantCached(albumId, variant, m3u8Url, existingFilename, 
     return inFlightDownloads.get(key);
   }
 
-  const promise = (async () => {
+  const promise = withMotionDownloadSlot(async () => {
     const targetFilename = `album_${albumId}_${variant}.mp4`;
     const mp4Url = await resolveMp4UrlFromMaster(m3u8Url, variant, fetchImpl);
     if (!mp4Url) return null;
@@ -642,7 +674,7 @@ async function ensureVariantCached(albumId, variant, m3u8Url, existingFilename, 
       [targetFilename, albumId]
     );
     return { filePath, filename: targetFilename };
-  })();
+  });
 
   inFlightDownloads.set(key, promise);
   try {
@@ -685,12 +717,15 @@ async function unlinkMotionFileSafe(filename) {
 }
 
 async function lookupAndPersistAlbum(albumId, { fetchImpl = fetch, force = false, allowExternal = true } = {}) {
-  const existingInFlight = inFlightLookups.get(albumId);
-  if (existingInFlight) {
-    if (!force || existingInFlight.force) {
-      return existingInFlight.promise;
+  while (inFlightLookups.has(albumId)) {
+    const existingInFlight = inFlightLookups.get(albumId);
+    if (!existingInFlight) break;
+    // Never let an unauthenticated DB-only lookup starve a concurrent authenticated Apple lookup.
+    if (existingInFlight.allowExternal || !allowExternal) {
+      if (!force || existingInFlight.force) {
+        return existingInFlight.promise;
+      }
     }
-    // Wait for non-forced lookup to settle before executing a forced refresh.
     await existingInFlight.promise.catch(() => {});
   }
 
@@ -724,12 +759,14 @@ async function lookupAndPersistAlbum(albumId, { fetchImpl = fetch, force = false
       return { album_id: albumId, status: 'miss', square_m3u8: null, tall_m3u8: null };
     }
 
-    const result = await searchAppleMusicForAlbum(
-      { artist: meta.artist, album: meta.title, sampleTrack: meta.sample_track },
-      fetchImpl
+    const result = await withMotionLookupSlot(() =>
+      searchAppleMusicForAlbum(
+        { artist: meta.artist, album: meta.title, sampleTrack: meta.sample_track },
+        fetchImpl
+      )
     );
 
-    // Transient network failure: do not overwrite with a 30-day miss.
+    // Transient network failure or global lookup semaphore saturated: do not overwrite with a 30-day miss.
     if (result === null) {
       return cached || { album_id: albumId, status: 'miss', square_m3u8: null, tall_m3u8: null };
     }
@@ -788,8 +825,10 @@ async function lookupAndPersistAlbum(albumId, { fetchImpl = fetch, force = false
     };
   })();
 
-  const entry = { promise, force: Boolean(force) };
-  inFlightLookups.set(albumId, entry);
+  const entry = { promise, force: Boolean(force), allowExternal: Boolean(allowExternal) };
+  if (allowExternal) {
+    inFlightLookups.set(albumId, entry);
+  }
   try {
     return await promise;
   } finally {

@@ -7,6 +7,9 @@ import path from 'path';
 export default async function browseRoutes(fastify) {
   fastify.get('/api/browse/dirs', { preHandler: requireAuth }, async (req, reply) => {
     const { dir } = req.query;
+    if (dir !== undefined && typeof dir !== 'string') {
+      return reply.status(400).send({ error: 'Invalid dir parameter' });
+    }
     const musicDir = process.env.MUSIC_DIR;
 
     if (!musicDir) {
@@ -104,10 +107,17 @@ export default async function browseRoutes(fastify) {
   });
 
   fastify.get('/api/browse/tree', { preHandler: requireAuth }, async (req, reply) => {
+    const MAX_OFFSET = 10_000_000;
+    if (req.query.limit !== undefined && typeof req.query.limit !== 'string') {
+      return reply.status(400).send({ error: 'Invalid limit parameter' });
+    }
+    if (req.query.offset !== undefined && typeof req.query.offset !== 'string') {
+      return reply.status(400).send({ error: 'Invalid offset parameter' });
+    }
     const rawLimit = req.query.limit !== undefined ? parseInt(req.query.limit, 10) : 500;
     const rawOffset = req.query.offset !== undefined ? parseInt(req.query.offset, 10) : 0;
     const limit = Number.isFinite(rawLimit) && rawLimit > 0 ? Math.min(rawLimit, 2000) : 500;
-    const offset = Number.isFinite(rawOffset) && rawOffset >= 0 ? rawOffset : 0;
+    const offset = Number.isFinite(rawOffset) && rawOffset >= 0 ? Math.min(rawOffset, MAX_OFFSET) : 0;
 
     const { rows } = await query(
       `SELECT t.id, t.file_name, t.duration, t.title, t.track_number,

@@ -9,20 +9,21 @@ import { matchCandidate, prepareTrackMeta } from './lyrics/trackmatch.js';
 const USER_AGENT = 'TuneCloud/1.0 (https://github.com/skippingclass/TuneCloud)';
 const FETCH_TIMEOUT_MS = 4000;
 const MAX_JSON_RESPONSE_BYTES = 1024 * 1024;
+const MAX_META_LEN = 512;
 
 // Bracketed noise: (Official Video), [4K], (Lyrics), (MV), (Премьера), (текст песни), etc.
-const BRACKETED_NOISE = /[[(]\s*(?:official\s*)?(?:music\s*)?(?:video|audio|lyrics?(?:\s*video)?|visuali[sz]er|mv|m\/v|hd|hq|4k[^\])]*|1080p[^\])]*|live|clip(?:\s*officiel)?|videoclip|премьера[^\])]*|клип|текст(?:\s*песни)?|official)\s*[\])]/gi;
+const BRACKETED_NOISE = /[[(]\s*(?:(?:official\s*)?(?:music\s*)?(?:video|audio|lyrics?(?:\s*video)?|visuali[sz]er|mv|m\/v|hd|hq|live|clip(?:\s*officiel)?|videoclip|клип|текст(?:\s*песни)?|official)\s*|(?:4k|1080p|премьера)[^()[\]]*)[\])]/gi;
 const CHAPTER_TAIL = /\s*[|｜].*$/g;
-const FEATURE_BRACKET = /\s*[[(]\s*(?:feat|ft)\.?\s[^)\]]*[)\]]/gi;
+const FEATURE_BRACKET = /\s*[[(]\s*(?:feat|ft)\.?\s[^()[\]]*[)\]]/gi;
 const FEATURE_TAIL = /\s+(?:feat|ft)\.?\s.*$/gi;
 const QUALITY_TAIL = /\s+(?:4k|hd|hq|mv|m\/v)\s*$/gi;
 const LEADING_TRACK_NUM = /^\s*\d{1,3}[\s.-]+/;
 const AUDIO_EXT = /\.(?:mp3|flac|m4a|wav|ogg|opus|aac|wma)$/i;
-const DANGLING_DASH = /\s*[-–—−]+\s*$/;
+const TRAILING_DASH_CHAR = /[\s\-–—−]/;
 
 const TOPIC_SUFFIX = /\s*-\s*Topic$/i;
 const VEVO_SUFFIX = /\s*VEVO$/i;
-const ARTIST_FEATURE_BRACKET = /\s*[,;]?\s*\((?:feat|ft)\.?\s[^)]*\)/gi;
+const ARTIST_FEATURE_BRACKET = /\s*[,;]?\s*\((?:feat|ft)\.?\s[^()]*\)/gi;
 const ARTIST_FEATURE_TAIL = /\s*[,;]?\s+(?:feat|ft)\.?\s.*$/gi;
 const OFFICIAL_SUFFIX = /\s+(?:official|официальный)\s*$/gi;
 
@@ -36,7 +37,7 @@ function tidy(str) {
  */
 export function cleanTrackTitle(title) {
   if (!title) return '';
-  let cleaned = tidy(title);
+  let cleaned = tidy(String(title).slice(0, MAX_META_LEN));
   cleaned = cleaned.replace(AUDIO_EXT, '');
   cleaned = cleaned.replace(LEADING_TRACK_NUM, '');
   cleaned = cleaned.replace(BRACKETED_NOISE, '');
@@ -45,10 +46,11 @@ export function cleanTrackTitle(title) {
   cleaned = cleaned.replace(FEATURE_TAIL, '');
   cleaned = tidy(cleaned);
 
-  while (DANGLING_DASH.test(cleaned)) {
-    cleaned = cleaned.replace(DANGLING_DASH, '');
-    cleaned = tidy(cleaned);
+  let end = cleaned.length;
+  while (end > 0 && TRAILING_DASH_CHAR.test(cleaned[end - 1])) {
+    end -= 1;
   }
+  cleaned = cleaned.slice(0, end);
 
   cleaned = cleaned.replace(QUALITY_TAIL, '');
   return tidy(cleaned);
@@ -59,7 +61,7 @@ export function cleanTrackTitle(title) {
  */
 export function cleanTrackArtist(artist) {
   if (!artist) return '';
-  let cleaned = tidy(artist);
+  let cleaned = tidy(String(artist).slice(0, MAX_META_LEN));
   cleaned = cleaned.replace(TOPIC_SUFFIX, '');
   cleaned = cleaned.replace(VEVO_SUFFIX, '');
   cleaned = cleaned.replace(ARTIST_FEATURE_BRACKET, '');
@@ -132,7 +134,7 @@ function formatLocalLyrics(rawContent, filename = '', durationMs = 0) {
   if (!content) return null;
   if (filename.toLowerCase().endsWith('.ttml') || /<(?:[\w-]+:)?tt\b/i.test(content)) {
     const ttml = parseTtml(content, durationMs);
-    if (ttml) return { ...ttml, source: 'local' };
+    return ttml ? { ...ttml, source: 'local' } : null;
   }
   const lrc = filterSyncedLrc(content);
   if (lrc) {
@@ -267,7 +269,8 @@ export async function readEmbeddedLyrics(trackPath, { durationMs = 0 } = {}) {
               const mins = Math.floor(totalMs / 60000);
               const secs = Math.floor((totalMs % 60000) / 1000);
               const frac = totalMs % 1000;
-              return `[${String(mins).padStart(2, '0')}:${String(secs).padStart(2, '0')}.${String(frac).padStart(3, '0')}]${line.text || ''}`;
+              const lineText = String(line.text || '').replace(/\r?\n+/g, ' ');
+              return `[${String(mins).padStart(2, '0')}:${String(secs).padStart(2, '0')}.${String(frac).padStart(3, '0')}]${lineText}`;
             }).join('\n');
         } else {
           text = entries.map(entry => typeof entry === 'string' ? entry : entry?.text || '').filter(Boolean).join('\n');
@@ -302,6 +305,7 @@ export async function readEmbeddedLyrics(trackPath, { durationMs = 0 } = {}) {
       const clean = text.trim();
       const parsed = parseImportedLyrics(clean, { source: 'embedded', durationMs });
       if (parsed) return parsed;
+      if (/<(?:[\w-]+:)?tt\b/i.test(clean)) return null;
       return {
         synced: false,
         type: 'plain',
@@ -321,14 +325,19 @@ async function fetchJsonSafe(url, { timeoutMs = FETCH_TIMEOUT_MS, fetchImpl = gl
   try {
     const res = await fetchImpl(url, {
       signal: controller.signal,
+      redirect: 'error',
       headers: {
         'User-Agent': USER_AGENT,
         Accept: 'application/json',
       },
     });
-    if (!res.ok) return null;
+    if (!res.ok) {
+      await res.body?.cancel?.().catch(() => {});
+      return null;
+    }
     const contentLength = parseInt(res.headers.get('content-length'), 10);
     if (Number.isFinite(contentLength) && contentLength > MAX_JSON_RESPONSE_BYTES) {
+      await res.body?.cancel?.().catch(() => {});
       return null;
     }
     if (!res.body) {
@@ -355,7 +364,10 @@ async function fetchJsonSafe(url, { timeoutMs = FETCH_TIMEOUT_MS, fetchImpl = gl
 }
 
 function scoreSearchMatch(cand, target) {
-  if (!cand || (!cand.syncedLyrics && !cand.plainLyrics)) return -1;
+  if (!cand) return -1;
+  const hasValidSynced = typeof cand.syncedLyrics === 'string' && cand.syncedLyrics.trim().length > 0 && Boolean(filterSyncedLrc(cand.syncedLyrics));
+  const hasPlain = typeof cand.plainLyrics === 'string' && cand.plainLyrics.trim().length > 0;
+  if (!hasValidSynced && !hasPlain) return -1;
   const candTitle = String(cand.trackName || cand.name || '').trim();
   const candArtist = String(cand.artistName || '').trim();
   const candDurMs = Number(cand.duration || 0) > 0 ? Math.round(Number(cand.duration) * 1000) : 0;
@@ -365,8 +377,8 @@ function scoreSearchMatch(cand, target) {
   }
 
   let score = 0;
-  if (cand.syncedLyrics) score += 50;
-  if (cand.plainLyrics) score += 20;
+  if (hasValidSynced) score += 50;
+  if (hasPlain) score += 20;
 
   const targetDuration = target?.duration || 0;
   if (targetDuration && cand.duration) {
@@ -381,19 +393,24 @@ function scoreSearchMatch(cand, target) {
 }
 
 function candidateToResult(cand) {
-  if (cand.syncedLyrics) {
-    return {
-      synced: true,
-      type: 'line',
-      lyrics: cand.syncedLyrics,
-      source: 'lrclib',
-    };
+  if (typeof cand?.syncedLyrics === 'string' && cand.syncedLyrics.trim()) {
+    const lrc = filterSyncedLrc(cand.syncedLyrics);
+    if (lrc) {
+      const out = {
+        synced: true,
+        type: lrc.enhancedLyrics ? 'syllable' : 'line',
+        lyrics: lrc.lyrics,
+        source: 'lrclib',
+      };
+      if (lrc.enhancedLyrics) out.enhancedLyrics = lrc.enhancedLyrics;
+      return out;
+    }
   }
-  if (cand.plainLyrics) {
+  if (typeof cand?.plainLyrics === 'string' && cand.plainLyrics.trim()) {
     return {
       synced: false,
       type: 'plain',
-      lyrics: cand.plainLyrics,
+      lyrics: cand.plainLyrics.trim(),
       source: 'lrclib',
     };
   }
@@ -437,6 +454,7 @@ export async function fetchLrclibLyrics({ title, artist, album, duration }, opts
     getParams.push({ t: baseTitle, a: baseArtist });
   }
 
+  let plainFallback = null;
   for (const { t, a } of getParams) {
     if (Date.now() >= fetchOpts.deadline) break;
     let url = `https://lrclib.net/api/get?track_name=${encodeURIComponent(t)}&artist_name=${encodeURIComponent(a)}`;
@@ -446,7 +464,10 @@ export async function fetchLrclibLyrics({ title, artist, album, duration }, opts
     const data = await fetchJsonSafe(url, fetchOpts);
     if (data) {
       const res = candidateToResult(data);
-      if (res) return res;
+      if (res) {
+        if (res.synced) return res;
+        if (!plainFallback) plainFallback = res;
+      }
     }
   }
 
@@ -491,7 +512,7 @@ export async function fetchLrclibLyrics({ title, artist, album, duration }, opts
           bestScore = score;
           bestCandidate = item;
           // If we found a synced match with duration match <= 2s, it's virtually perfect
-          if (item.syncedLyrics && duration && Math.abs(item.duration - duration) <= 2) {
+          if (score >= 85) {
             break;
           }
         }
@@ -503,10 +524,11 @@ export async function fetchLrclibLyrics({ title, artist, album, duration }, opts
   }
 
   if (bestCandidate) {
-    return candidateToResult(bestCandidate);
+    const res = candidateToResult(bestCandidate);
+    if (res && (res.synced || !plainFallback)) return res;
   }
 
-  return null;
+  return plainFallback;
 }
 
 export async function searchLrclibCandidates({ title, artist }, opts = {}) {

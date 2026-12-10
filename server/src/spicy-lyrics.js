@@ -25,13 +25,15 @@ export function getSpicyLyricsApiKey() {
   return raw;
 }
 
+const MAX_META_LEN = 512;
+
 function normalized(value) {
-  return String(value || '').normalize('NFKC').toLocaleLowerCase()
+  return String(value || '').slice(0, MAX_META_LEN).normalize('NFKC').toLocaleLowerCase()
     .replace(/[^\p{L}\p{N}]+/gu, ' ').trim();
 }
 
 function titleKey(title) {
-  return normalized(cleanTrackTitle(title).replace(/\([^)]*remaster[^)]*\)|\[[^\]]*remaster[^\]]*\]/gi, ''));
+  return normalized(cleanTrackTitle(title).replace(/\([^()]*remaster[^()]*\)|\[[^[\]]*remaster[^[\]]*\]/gi, ''));
 }
 
 function safeHttpsUrl(value) {
@@ -136,7 +138,8 @@ function buildEnhancedLine(lineStartMs, syllables, lineEndMs) {
   let out = `[${formatLrcTimestamp(lineStartMs / 1000)}]`;
   for (let i = 0; i < syllables.length; i++) {
     const s = syllables[i];
-    out += `<${formatLrcTimestamp(s.startMs / 1000)}>${s.text}`;
+    const safeSyl = String(s.text || '').replace(/\r?\n+/g, ' ');
+    out += `<${formatLrcTimestamp(s.startMs / 1000)}>${safeSyl}`;
     if (!s.partOfWord && i < syllables.length - 1) out += ' ';
   }
   const finalEnd = Math.max(lineEndMs, syllables[syllables.length - 1]?.endMs || lineStartMs);
@@ -169,7 +172,8 @@ export function convertSpicyLyricsBody(body) {
       const lineStartMs = background.reduce((min, bg) => Math.min(min, bg.startMs), lead.startMs);
       const lineEndMs = background.reduce((max, bg) => Math.max(max, bg.endMs), lead.endMs);
 
-      lrcLines.push(`[${formatLrcTimestamp(lead.startMs / 1000)}]${lead.text}`);
+      const safeLeadText = lead.text.replace(/\r?\n+/g, ' ');
+      lrcLines.push(`[${formatLrcTimestamp(lead.startMs / 1000)}]${safeLeadText}`);
       enhancedLines.push(buildEnhancedLine(lead.startMs, lead.syllables, lead.endMs));
 
       const rich = {
@@ -211,7 +215,8 @@ export function convertSpicyLyricsBody(body) {
         ? Math.round(endSec * 1000)
         : null;
 
-      lrcLines.push(`[${formatLrcTimestamp(startSec)}]${text}`);
+      const safeText = text.replace(/\r?\n+/g, ' ');
+      lrcLines.push(`[${formatLrcTimestamp(startSec)}]${safeText}`);
       const rich = { startMs, text };
       if (endMs !== null) rich.endMs = endMs;
       if (item.OppositeAligned === true) rich.opposite = true;

@@ -2,7 +2,8 @@ export const ARTIST_IMG_CACHE_KEY = 'tunecloud-artist-images';
 
 export function loadArtistImageCache() {
   try {
-    return JSON.parse(localStorage.getItem(ARTIST_IMG_CACHE_KEY)) || {};
+    const parsed = JSON.parse(localStorage.getItem(ARTIST_IMG_CACHE_KEY));
+    return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed : {};
   } catch {
     return {};
   }
@@ -15,8 +16,9 @@ export function saveArtistImageCache(cache) {
 }
 
 export function getCachedArtistImage(name, cache = null) {
-  if (!name) return null;
+  if (typeof name !== 'string' || !name) return null;
   const map = cache || loadArtistImageCache();
+  if (!Object.hasOwn(map, name)) return null;
   const img = map[name];
-  return img && img !== 'none' ? img : null;
+  return typeof img === 'string' && img && img !== 'none' ? img : null;
 }

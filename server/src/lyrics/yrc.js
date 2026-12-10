@@ -5,7 +5,7 @@ import { applyTokenSpacing } from './punctuation.js';
 import { escapeXml, formatSeconds, parseTtml } from './ttml.js';
 
 const LINE_RE = /^\[(\d+),(\d+)\](.*)$/;
-const WORD_RE = /\((\d+),(\d+),[^)]*\)([\s\S]*?)(?=\(\d+,\d+,|$)/g;
+const WORD_RE = /\((\d+),(\d+),[^()\r\n]*\)([\s\S]*?)(?=\(\d+,\d+,|$)/g;
 const RELATIVE_SLACK_MS = 1000;
 
 export function yrcToTtml(yrcText) {

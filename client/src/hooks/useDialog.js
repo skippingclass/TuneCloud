@@ -6,7 +6,7 @@ const focusableSelector =
   'button:not(:disabled), a[href], input:not(:disabled), textarea:not(:disabled), select:not(:disabled), [tabindex="0"]';
 
 // Only the topmost dialog handles Escape and Tab; nested dialogs restore focus.
-export function useDialog(open, onClose) {
+export function useDialog(open, onClose, rebindKey = null) {
   const ref = useRef(null);
   const closeRef = useRef(onClose);
   closeRef.current = onClose;
@@ -51,6 +51,6 @@ export function useDialog(open, onClose) {
       window.removeEventListener('keydown', handler);
       if (previous && document.contains(previous)) previous.focus?.();
     };
-  }, [open]);
+  }, [open, rebindKey]);
   return ref;
 }

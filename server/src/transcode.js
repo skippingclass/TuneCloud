@@ -4,6 +4,7 @@ import os from 'os';
 import path from 'path';
 import { spawn } from 'child_process';
 import { PassThrough } from 'node:stream';
+import { isWithinRoot } from './paths.js';
 import {
   transcodeOpened,
   transcodeClosed,
@@ -62,11 +63,15 @@ const FORMAT_ALIASES = Object.freeze({
   mpeg: 'mp3',
 });
 
-const DEFAULT_CACHE_DIR = path.join(os.tmpdir(), 'tunecloud-transcode');
+const DEFAULT_CACHE_DIR = path.join(
+  os.tmpdir(),
+  `tunecloud-transcode-${typeof process.getuid === 'function' ? process.getuid() : 'user'}`
+);
 const DEFAULT_CACHE_MB = 512;
 const DEFAULT_MAX_CONCURRENCY = 2;
 const DEFAULT_SUBSONIC_FORMAT = 'mp3';
 const KILL_GRACE_MS = 2000;
+const MAX_WAIT_QUEUE_MULTIPLIER = 8;
 
 let state = {
   initialized: false,
@@ -164,24 +169,32 @@ function probeFfmpeg(bin) {
 async function prepareCacheDir(dir, maxBytes) {
   if (maxBytes <= 0) return false;
   try {
-    await fs.promises.mkdir(dir, { recursive: true });
+    await fs.promises.mkdir(dir, { recursive: true, mode: 0o700 });
+    const dirStat = await fs.promises.lstat(dir);
+    if (!dirStat.isDirectory() || dirStat.isSymbolicLink()) return false;
+    if (typeof process.getuid === 'function' && dirStat.uid !== process.getuid()) return false;
+    if ((dirStat.mode & 0o077) !== 0) {
+      await fs.promises.chmod(dir, 0o700);
+      const rechecked = await fs.promises.lstat(dir);
+      if (!rechecked.isDirectory() || rechecked.isSymbolicLink() || (rechecked.mode & 0o077) !== 0) return false;
+    }
     // Verify directory is writable and remove any stale .part files left by a prior crash.
     const probe = path.join(dir, `.probe.${process.pid}.${Date.now()}`);
-    await fs.promises.writeFile(probe, '');
+    await fs.promises.writeFile(probe, '', { mode: 0o600 });
     await fs.promises.unlink(probe).catch(() => {});
 
     const entries = await fs.promises.readdir(dir, { withFileTypes: true });
     let totalBytes = 0;
     for (const entry of entries) {
-      if (!entry.isFile()) continue;
+      if (!entry.isFile() || entry.isSymbolicLink()) continue;
       const fullPath = path.join(dir, entry.name);
       if (entry.name.includes('.part.')) {
         await fs.promises.unlink(fullPath).catch(() => {});
         continue;
       }
       try {
-        const st = await fs.promises.stat(fullPath);
-        totalBytes += st.size;
+        const st = await fs.promises.lstat(fullPath);
+        if (st.isFile() && !st.isSymbolicLink()) totalBytes += st.size;
       } catch {}
     }
     setTranscodeCacheBytes(totalBytes);
@@ -401,12 +414,17 @@ export async function lookupTranscodeCache(cacheKey, profile) {
   if (!state.cacheWritable || state.cacheMaxBytes <= 0) return null;
   const filePath = cachePathFor(cacheKey, profile);
   try {
-    const st = await fs.promises.stat(filePath);
-    if (!st.isFile() || st.size === 0) return null;
+    const lst = await fs.promises.lstat(filePath);
+    if (lst.isSymbolicLink() || !lst.isFile() || lst.size === 0) return null;
+    const [realDir, realFile] = await Promise.all([
+      fs.promises.realpath(state.cacheDir),
+      fs.promises.realpath(filePath),
+    ]);
+    if (!isWithinRoot(realDir, realFile)) return null;
     // Touch mtime/atime so LRU eviction keeps recently played tracks.
     const now = new Date();
-    fs.promises.utimes(filePath, now, now).catch(() => {});
-    return filePath;
+    fs.promises.utimes(realFile, now, now).catch(() => {});
+    return realFile;
   } catch {
     return null;
   }
@@ -501,10 +519,19 @@ export async function clearTranscodeCache() {
 }
 
 function acquireSlot(signal) {
+  if (signal?.aborted) {
+    return Promise.reject(new Error('Aborted while waiting for transcode slot'));
+  }
   if (activeJobs < state.maxConcurrency) {
     activeJobs += 1;
     transcodeOpened();
     return Promise.resolve(() => releaseSlot());
+  }
+  const maxQueue = Math.max(8, state.maxConcurrency * MAX_WAIT_QUEUE_MULTIPLIER);
+  if (waitQueue.length >= maxQueue) {
+    const err = new Error('Transcode queue full');
+    err.code = 'TRANSCODE_BUSY';
+    return Promise.reject(err);
   }
   return new Promise((resolve, reject) => {
     const entry = {
@@ -520,10 +547,6 @@ function acquireSlot(signal) {
       if (idx >= 0) waitQueue.splice(idx, 1);
       reject(new Error('Aborted while waiting for transcode slot'));
     };
-    if (signal?.aborted) {
-      reject(new Error('Aborted while waiting for transcode slot'));
-      return;
-    }
     signal?.addEventListener('abort', onAbort, { once: true });
     const origResolve = entry.resolve;
     entry.resolve = () => {
@@ -559,22 +582,26 @@ function killChildSafely(child) {
  * Used when a small Range probe (e.g. Safari bytes=0-1) or duplicate concurrent request arrives.
  */
 export async function ensureCachedTranscode(filePath, cacheKey, plan, signal = null) {
+  if (signal?.aborted) throw new Error('Aborted');
   const existing = await lookupTranscodeCache(cacheKey, plan.profile);
   if (existing) return existing;
 
-  if (inFlightCache.has(cacheKey)) {
-    const job = inFlightCache.get(cacheKey);
-    return raceWithAbort(job.promise, signal);
+  let job = inFlightCache.get(cacheKey);
+  if (!job) {
+    if (!state.cacheWritable || state.cacheMaxBytes <= 0) return null;
+    job = createCacheOnlyJob(filePath, cacheKey, plan);
+    inFlightCache.set(cacheKey, job);
+    job.promise.finally(() => {
+      if (inFlightCache.get(cacheKey) === job) inFlightCache.delete(cacheKey);
+    });
   }
 
-  if (!state.cacheWritable || state.cacheMaxBytes <= 0) return null;
-
-  const job = createCacheOnlyJob(filePath, cacheKey, plan);
-  inFlightCache.set(cacheKey, job);
-  job.promise.finally(() => {
-    if (inFlightCache.get(cacheKey) === job) inFlightCache.delete(cacheKey);
-  });
-  return raceWithAbort(job.promise, signal);
+  job.addWaiter?.();
+  try {
+    return await raceWithAbort(job.promise, signal);
+  } finally {
+    job.removeWaiter?.();
+  }
 }
 
 function raceWithAbort(promise, signal) {
@@ -593,12 +620,38 @@ function raceWithAbort(promise, signal) {
 function createCacheOnlyJob(filePath, cacheKey, plan) {
   const finalPath = cachePathFor(cacheKey, plan.profile);
   const partPath = path.join(state.cacheDir, `${cacheKey}.part.${process.pid}.${++partSeq}`);
+  const jobController = new AbortController();
+  let waiters = 0;
+  let runningChild = null;
+  let runningFileOut = null;
+
+  const abortJob = () => {
+    if (jobController.signal.aborted) return;
+    jobController.abort();
+    if (runningChild) killChildSafely(runningChild);
+    if (runningFileOut && !runningFileOut.destroyed) runningFileOut.destroy();
+    fs.promises.unlink(partPath).catch(() => {});
+  };
+
+  const addWaiter = () => {
+    waiters += 1;
+  };
+  const removeWaiter = () => {
+    waiters = Math.max(0, waiters - 1);
+    if (waiters === 0) {
+      abortJob();
+    }
+  };
 
   const promise = (async () => {
     let release;
     try {
-      release = await acquireSlot(null);
+      release = await acquireSlot(jobController.signal);
     } catch {
+      return null;
+    }
+    if (jobController.signal.aborted) {
+      release();
       return null;
     }
     return new Promise((resolve) => {
@@ -606,6 +659,8 @@ function createCacheOnlyJob(filePath, cacheKey, plan) {
       const done = (result) => {
         if (settled) return;
         settled = true;
+        runningChild = null;
+        runningFileOut = null;
         release();
         resolve(result);
       };
@@ -625,9 +680,17 @@ function createCacheOnlyJob(filePath, cacheKey, plan) {
         return;
       }
 
+      runningChild = child;
+      runningFileOut = fileOut;
       activeChildren.add(child);
       let wroteBytes = 0;
       let fileErr = false;
+
+      if (jobController.signal.aborted) {
+        killChildSafely(child);
+        fileOut.destroy();
+        fs.promises.unlink(partPath).catch(() => {});
+      }
 
       fileOut.on('error', () => {
         fileErr = true;
@@ -636,7 +699,7 @@ function createCacheOnlyJob(filePath, cacheKey, plan) {
 
       child.stdout.on('data', (chunk) => {
         wroteBytes += chunk.length;
-        if (!fileErr && !fileOut.destroyed) {
+        if (!fileErr && !jobController.signal.aborted && !fileOut.destroyed) {
           fileOut.write(chunk);
         }
       });
@@ -653,8 +716,13 @@ function createCacheOnlyJob(filePath, cacheKey, plan) {
 
       child.on('close', (code) => {
         activeChildren.delete(child);
-        if (code === 0 && !fileErr && wroteBytes > 0) {
-          fileOut.end(() => {
+        if (code === 0 && !fileErr && !jobController.signal.aborted && wroteBytes > 0) {
+          fileOut.end((endErr) => {
+            if (endErr || fileErr || jobController.signal.aborted) {
+              fs.promises.unlink(partPath).catch(() => {});
+              done(null);
+              return;
+            }
             fs.promises.rename(partPath, finalPath)
               .then(() => {
                 evictCacheIfNeeded();
@@ -668,14 +736,14 @@ function createCacheOnlyJob(filePath, cacheKey, plan) {
         } else {
           fileOut.destroy();
           fs.promises.unlink(partPath).catch(() => {});
-          if (code !== 0) recordTranscodeRequest(plan.profile.format, 'error');
+          if (code !== 0 && !jobController.signal.aborted) recordTranscodeRequest(plan.profile.format, 'error');
           done(null);
         }
       });
     });
   })();
 
-  return { promise };
+  return { promise, addWaiter, removeWaiter };
 }
 
 /**
@@ -746,6 +814,7 @@ export async function createLiveTranscodeStream(filePath, plan, { cacheKey = nul
         fileErr = true;
         try { fileOut.destroy(); } catch {}
         fs.promises.unlink(partPath).catch(() => {});
+        settleCacheJob(null);
       });
     } catch {
       fileOut = null;
@@ -770,6 +839,9 @@ export async function createLiveTranscodeStream(filePath, plan, { cacheKey = nul
   if (signal) {
     if (signal.aborted) {
       abort();
+      activeChildren.delete(child);
+      releaseOnce();
+      throw new Error('Aborted');
     } else {
       signal.addEventListener('abort', abort, { once: true });
     }
@@ -809,7 +881,12 @@ export async function createLiveTranscodeStream(filePath, plan, { cacheKey = nul
     releaseOnce();
 
     if (code === 0 && !clientAborted && !fileErr && wroteBytes > 0 && fileOut && partPath && finalPath) {
-      fileOut.end(() => {
+      fileOut.end((endErr) => {
+        if (endErr || fileErr || clientAborted) {
+          fs.promises.unlink(partPath).catch(() => {});
+          settleCacheJob(null);
+          return;
+        }
         fs.promises.rename(partPath, finalPath)
           .then(() => {
             settleCacheJob(finalPath);

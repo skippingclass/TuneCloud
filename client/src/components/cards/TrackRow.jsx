@@ -1,9 +1,10 @@
-import { useState, useRef, useEffect } from 'react';
+import { useState, useRef, useEffect, useLayoutEffect, useId } from 'react';
 import { createPortal } from 'react-dom';
 import { Play, Pause, Heart, MoreVertical, Disc, User, Edit3, ListPlus, ListStart, FolderPlus, Trash2 } from 'lucide-react';
 import { useFavorites } from '../../context/FavoritesContext.jsx';
 import { usePlayer } from '../../context/PlayerContext.jsx';
 import { ArtistLinks } from '../common/ArtistLinks.jsx';
+import { CLOSE_ALBUM_MENUS_EVENT, clampMenuPosition } from './AlbumContextMenu.jsx';
 import { api } from '../../api.js';
 import { lastfmChanged } from '../../utils/lastfm.js';
 import { LastfmTrackModal } from '../modals/LastfmTrackModal.jsx';
@@ -42,12 +43,14 @@ export function TrackRow({
   onContextSelect,
   selectionActions,
 }) {
+  const menuId = useId();
   const [lastfmOpen, setLastfmOpen] = useState(false);
   const [hover, setHover] = useState(false);
   const [menuOpen, setMenuOpen] = useState(false);
-  const [menuPos, setMenuPos] = useState({ top: 0, right: 0 });
+  const [menuPos, setMenuPos] = useState({ top: 8, left: 8 });
   const btnRef = useRef(null);
   const menuRef = useRef(null);
+  const anchorRef = useRef({ x: 8, y: 8 });
 
   const { isTrackStarred, toggleFavoriteTrack } = useFavorites();
   const { addToQueue, playNext, togglePlay, currentTrack, isPlaying: actuallyPlaying } = usePlayer();
@@ -63,6 +66,15 @@ export function TrackRow({
   const baseArtist = (albumArtist || '').trim();
   const isDifferentArtist = !albumArtist || (trackArtist.toLowerCase() !== baseArtist.toLowerCase());
 
+  useLayoutEffect(() => {
+    if (!menuOpen || !menuRef.current || typeof menuRef.current.getBoundingClientRect !== 'function') return;
+    const rect = menuRef.current.getBoundingClientRect();
+    if (rect.width > 0 && rect.height > 0) {
+      const next = clampMenuPosition(anchorRef.current.x, anchorRef.current.y, rect.width, rect.height);
+      setMenuPos((prev) => (prev.left === next.left && prev.top === next.top ? prev : next));
+    }
+  }, [menuOpen]);
+
   useEffect(() => {
     if (!menuOpen) return;
     const handler = (e) => {
@@ -76,31 +88,54 @@ export function TrackRow({
       }
     };
     const escape = (e) => { if (e.key === 'Escape') { setMenuOpen(false); btnRef.current?.focus(); } };
-    menuRef.current?.querySelector?.('button:not(:disabled)')?.focus();
+    const onScroll = (e) => {
+      if (menuRef.current && menuRef.current.contains(e.target)) return;
+      setMenuOpen(false);
+    };
+    const onOtherMenu = (e) => {
+      if (e.detail !== menuId) setMenuOpen(false);
+    };
+    menuRef.current?.querySelector?.('button:not(:disabled)')?.focus?.({ preventScroll: true });
     document.addEventListener('mousedown', handler);
     window.addEventListener('keydown', escape);
-    return () => { document.removeEventListener('mousedown', handler); window.removeEventListener('keydown', escape); };
-  }, [menuOpen]);
+    window.addEventListener('scroll', onScroll, true);
+    window.addEventListener(CLOSE_ALBUM_MENUS_EVENT, onOtherMenu);
+    return () => {
+      document.removeEventListener('mousedown', handler);
+      window.removeEventListener('keydown', escape);
+      window.removeEventListener('scroll', onScroll, true);
+      window.removeEventListener(CLOSE_ALBUM_MENUS_EVENT, onOtherMenu);
+    };
+  }, [menuOpen, menuId]);
 
   const positionMenu = (x, y) => {
-    setMenuPos({
-      top: Math.max(8, Math.min(y, window.innerHeight - 560)),
-      right: Math.max(8, window.innerWidth - Math.max(228, Math.min(x, window.innerWidth - 8))),
-    });
+    anchorRef.current = { x, y };
+    setMenuPos(clampMenuPosition(x, y, 224, 340));
+  };
+  const notifyOtherMenus = () => {
+    if (typeof window !== 'undefined' && typeof window.dispatchEvent === 'function') {
+      try { window.dispatchEvent(new CustomEvent(CLOSE_ALBUM_MENUS_EVENT, { detail: menuId })); } catch {}
+    }
   };
   const openMenu = (e) => {
     e.stopPropagation();
     onContextSelect?.();
-    const rect = btnRef.current.getBoundingClientRect();
-    positionMenu(rect.right, rect.bottom + 6);
+    const rect = btnRef.current?.getBoundingClientRect?.();
+    const x = rect ? Math.max(8, rect.right - 224) : 8;
+    const y = rect ? rect.bottom + 6 : 8;
+    positionMenu(x, y);
+    if (!menuOpen) notifyOtherMenus();
     setMenuOpen(!menuOpen);
   };
   const openContextMenu = (e) => {
     e.preventDefault();
     e.stopPropagation();
     onContextSelect?.();
-    const rect = btnRef.current.getBoundingClientRect();
-    positionMenu(e.clientX != null ? e.clientX + 220 : rect.right, e.clientY ?? rect.bottom + 6);
+    const rect = btnRef.current?.getBoundingClientRect?.();
+    const x = typeof e.clientX === 'number' ? e.clientX : (rect ? rect.right - 224 : 8);
+    const y = typeof e.clientY === 'number' ? e.clientY : (rect ? rect.bottom + 6 : 8);
+    positionMenu(x, y);
+    notifyOtherMenus();
     setMenuOpen(true);
   };
   const runSelectionAction = action => event => {
@@ -330,7 +365,7 @@ export function TrackRow({
             onClick={event => event.stopPropagation()}
             onDoubleClick={event => event.stopPropagation()}
             className="track-context-menu fixed glass-panel rounded-2xl py-1.5 min-w-[220px] z-[200] shadow-glass border border-white/[0.1] animate-fade-in"
-            style={{ top: menuPos.top, right: menuPos.right, maxHeight: 'calc(100vh - 16px)', overflowY: 'auto' }}
+            style={{ top: menuPos.top, left: menuPos.left, maxHeight: 'calc(100vh - 16px)', overflowY: 'auto' }}
           >
             {multipleSelected ? <>
               <div className="track-context-heading">{selectionActions.count} selected tracks</div>

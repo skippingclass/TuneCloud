@@ -29,6 +29,7 @@ import { GenrePill } from '../components/cards/GenrePill.jsx';
 import { ArtistLinks } from '../components/common/ArtistLinks.jsx';
 import { usePlayer } from '../context/PlayerContext.jsx';
 import { useFavorites } from '../context/FavoritesContext.jsx';
+import { toast } from '../components/layout/Toast.jsx';
 import { hasOpenDialog } from '../hooks/useDialog.js';
 import {
   loadArtistImageCache,
@@ -336,7 +337,17 @@ export function SearchView({
   const inputRef = useRef(null);
   const requestIdRef = useRef(0);
   const abortRef = useRef(null);
+  const actionAbortRef = useRef(null);
+  const mountedRef = useRef(true);
   const { currentTrack, isPlaying, playTrack, togglePlay } = usePlayer();
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      actionAbortRef.current?.abort();
+    };
+  }, []);
 
   const updateQuery = useCallback(
     (next) => {
@@ -458,7 +469,7 @@ export function SearchView({
     if (visibleArtists.length === 0) return;
 
     const cache = loadArtistImageCache();
-    const missing = visibleArtists.filter((a) => a?.name && !(a.name in cache));
+    const missing = visibleArtists.filter((a) => a?.name && !Object.hasOwn(cache, a.name));
     if (missing.length === 0) return;
 
     const controller = new AbortController();
@@ -470,12 +481,15 @@ export function SearchView({
           try {
             const data = await api.spotifyArtist(artist.name, { signal: controller.signal });
             if (controller.signal.aborted) return;
-            cache[artist.name] = data?.found && data.artist?.image ? data.artist.image : 'none';
-            changed = true;
-          } catch (err) {
-            if (err?.name === 'AbortError' || controller.signal.aborted) return;
-            cache[artist.name] = 'none';
-            changed = true;
+            if (data?.found && data.artist?.image) {
+              cache[artist.name] = data.artist.image;
+              changed = true;
+            } else if (data?.found === false) {
+              cache[artist.name] = 'none';
+              changed = true;
+            }
+          } catch {
+            // Avoid caching 'none' on transient network/server errors.
           }
         }),
       );
@@ -491,12 +505,19 @@ export function SearchView({
   const handlePlayAlbum = useCallback(
     async (album) => {
       rememberQuery(query);
+      actionAbortRef.current?.abort();
+      const controller = new AbortController();
+      actionAbortRef.current = controller;
       try {
-        const res = await api.album(album.id);
+        const res = await api.album(album.id, { signal: controller.signal });
+        if (!mountedRef.current || controller.signal.aborted) return;
         const rawTracks = res?.tracks || (Array.isArray(res) ? res : []);
         const tracks = rawTracks.filter((t) => t.available !== false);
         if (tracks.length > 0) playTrack(tracks[0], tracks);
-      } catch {}
+      } catch (err) {
+        if (err?.name === 'AbortError' || controller.signal.aborted || !mountedRef.current) return;
+        toast(`Failed to play album: ${err?.message || 'Try again'}`, 'error');
+      }
     },
     [playTrack, query, rememberQuery],
   );
@@ -504,14 +525,21 @@ export function SearchView({
   const handlePlayArtist = useCallback(
     async (artist) => {
       rememberQuery(query);
+      actionAbortRef.current?.abort();
+      const controller = new AbortController();
+      actionAbortRef.current = controller;
       try {
         const res = artist.id
-          ? await api.artist(artist.id)
-          : await api.artistByName(artist.name);
+          ? await api.artist(artist.id, { signal: controller.signal })
+          : await api.artistByName(artist.name, { signal: controller.signal });
+        if (!mountedRef.current || controller.signal.aborted) return;
         const rawTracks = res?.tracks || [];
         const tracks = rawTracks.filter((t) => t.available !== false);
         if (tracks.length > 0) playTrack(tracks[0], tracks);
-      } catch {}
+      } catch (err) {
+        if (err?.name === 'AbortError' || controller.signal.aborted || !mountedRef.current) return;
+        toast(`Failed to play artist: ${err?.message || 'Try again'}`, 'error');
+      }
     },
     [playTrack, query, rememberQuery],
   );
@@ -639,6 +667,7 @@ export function SearchView({
           tabIndex={0}
           onClick={handleCardClick}
           onKeyDown={(e) => {
+            if (e.target !== e.currentTarget) return;
             if (e.key === 'Enter' || e.key === ' ') {
               e.preventDefault();
               e.stopPropagation();

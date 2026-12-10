@@ -25,8 +25,10 @@ export function resolveCallbackBaseUrl(req = null) {
     return process.env.PUBLIC_URL;
   }
   if (!req) return null;
-  const host = typeof req.headers?.host === 'string' && req.headers.host && !/[\s/@\\]/.test(req.headers.host)
-    ? req.headers.host
+  const rawHost = req.headers?.host;
+  const hasRawHost = rawHost !== undefined && rawHost !== '';
+  const host = typeof rawHost === 'string' && rawHost && !/[\s/@\\]/.test(rawHost)
+    ? rawHost
     : null;
   const origin = req.headers?.origin;
   if (isSafeCallbackUrl(origin)) {
@@ -37,7 +39,9 @@ export function resolveCallbackBaseUrl(req = null) {
     const originUrl = new URL(origin);
     const originNormalized = originUrl.origin.toLowerCase();
     const matchesCors = allowedOrigins.length > 0 && allowedOrigins.includes(originNormalized);
-    const matchesHost = host ? originUrl.host.toLowerCase() === host.toLowerCase() : allowedOrigins.length === 0;
+    const matchesHost = host
+      ? originUrl.host.toLowerCase() === host.toLowerCase()
+      : (!hasRawHost && allowedOrigins.length === 0);
     if (matchesCors || matchesHost) return origin;
   }
   if (host) {
@@ -74,6 +78,9 @@ export async function initLastfmEncryption() {
   const { rows } = await query(`SELECT value FROM app_secrets WHERE key = 'lastfm_encryption_key'`);
   if (rows[0]?.value?.length >= 32) {
     dbEncryptionSecret = rows[0].value;
+    if (process.env.NODE_ENV === 'production') {
+      console.warn('[Security] LASTFM_ENCRYPTION_KEY is unset; Last.fm session and API secrets are encrypted with a database-stored key. Configure LASTFM_ENCRYPTION_KEY via environment variable in production.');
+    }
   }
 }
 
@@ -220,34 +227,41 @@ export function batchParams(entries) {
 }
 
 export async function processAccount(userId, request = lastfmRequest) {
-  // Phase 1: Claim a due batch in a short transaction with a 60s lease on next_attempt_at
-  // so no DB pool connection or FOR UPDATE row lock is held during external Last.fm HTTP I/O.
+  // Phase 1: Claim a due batch in a short transaction with a unique 60s lease
+  // so no DB pool connection or FOR UPDATE row lock is held during external Last.fm HTTP I/O
+  // and concurrent retry/reconnect cannot cause duplicate deliveries or clobber fresh sessions.
   const claimed = await transaction(async client => {
     const account = (await client.query(`SELECT * FROM lastfm_accounts WHERE user_id=$1 AND enabled AND NOT needs_reauth FOR UPDATE SKIP LOCKED`, [userId])).rows[0];
     if (!account) return null;
-    const entries = (await client.query(`SELECT * FROM lastfm_outbox WHERE user_id=$1 AND connection_id=$2 AND status='pending' AND next_attempt_at<=now()
+    const entries = (await client.query(`SELECT * FROM lastfm_outbox
+      WHERE user_id=$1 AND connection_id=$2 AND status='pending'
+        AND next_attempt_at<=now()
+        AND (lease_until IS NULL OR lease_until <= now())
       ORDER BY (payload->>'timestamp')::bigint,id LIMIT 50 FOR UPDATE SKIP LOCKED`, [userId, account.connection_id])).rows;
     if (!entries.length) return null;
     const creds = await resolveUserCredentials(client, userId);
     if (!creds) {
-      await client.query('UPDATE lastfm_accounts SET needs_reauth=true WHERE user_id=$1', [userId]);
+      await client.query('UPDATE lastfm_accounts SET needs_reauth=true WHERE user_id=$1 AND connection_id=$2 AND session_secret=$3', [userId, account.connection_id, account.session_secret]);
       return null;
     }
     let session;
     try { session = decryptSession(account.session_secret); }
     catch {
-      await client.query('UPDATE lastfm_accounts SET needs_reauth=true WHERE user_id=$1', [userId]);
+      await client.query('UPDATE lastfm_accounts SET needs_reauth=true WHERE user_id=$1 AND connection_id=$2 AND session_secret=$3', [userId, account.connection_id, account.session_secret]);
       return null;
     }
+    const leaseId = crypto.randomUUID();
     await client.query(
-      `UPDATE lastfm_outbox SET next_attempt_at=now()+interval '60 seconds', updated_at=now() WHERE id=ANY($1::bigint[])`,
-      [entries.map(e => e.id)]
+      `UPDATE lastfm_outbox
+       SET lease_id=$2, lease_until=now()+interval '60 seconds', next_attempt_at=now()+interval '60 seconds', updated_at=now()
+       WHERE id=ANY($1::bigint[])`,
+      [entries.map(e => e.id), leaseId]
     );
-    return { account, entries, creds, session };
+    return { account, entries, creds, session, leaseId };
   });
 
   if (!claimed) return;
-  const { entries, creds, session } = claimed;
+  const { account, entries, creds, session, leaseId } = claimed;
 
   // Phase 2: Perform upstream Last.fm HTTP call outside any DB transaction.
   let result = null;
@@ -265,34 +279,45 @@ export async function processAccount(userId, request = lastfmRequest) {
   } catch (error) {
     if (!(error instanceof LastfmError)) {
       await query(
-        `UPDATE lastfm_outbox SET next_attempt_at=now(), updated_at=now() WHERE id=ANY($1::bigint[]) AND status='pending'`,
-        [entries.map(e => e.id)]
+        `UPDATE lastfm_outbox
+         SET lease_id=NULL, lease_until=NULL, next_attempt_at=now(), updated_at=now()
+         WHERE id=ANY($1::bigint[]) AND status='pending' AND lease_id=$2`,
+        [entries.map(e => e.id), leaseId]
       ).catch(() => {});
       throw error;
     }
     deliveryError = error;
   }
 
-  // Phase 3: Persist delivery outcome in a short transaction.
+  // Phase 3: Persist delivery outcome in a short transaction, guarded by lease_id and session_secret.
   return transaction(async client => {
     if (!deliveryError) {
       for (const [i, entry] of entries.entries()) {
         const code = String(result[i].ignoredMessage?.code ?? '');
         const retry = code === '5'; // Daily scrobble limit, not a permanent rejection.
-        await client.query(`UPDATE lastfm_outbox SET status=$2, attempts=attempts+1, last_error=$3,
-          next_attempt_at=now()+interval '24 hours',updated_at=now() WHERE id=$1`,
-        [entry.id, retry ? 'pending' : code === '0' ? 'sent' : 'ignored', code === '0' ? null : `Last.fm ignored scrobble (code ${code})`]);
+        await client.query(`UPDATE lastfm_outbox
+          SET status=$2, attempts=attempts+1, last_error=$3,
+              lease_id=NULL, lease_until=NULL,
+              next_attempt_at=now()+interval '24 hours', updated_at=now()
+          WHERE id=$1 AND status='pending' AND lease_id=$4`,
+        [entry.id, retry ? 'pending' : code === '0' ? 'sent' : 'ignored', code === '0' ? null : `Last.fm ignored scrobble (code ${code})`, leaseId]);
       }
       return;
     }
     const authOrKeyError = [4, 9, 10, 13, 26].includes(deliveryError.code);
     if (authOrKeyError) {
-      await client.query('UPDATE lastfm_accounts SET needs_reauth=true WHERE user_id=$1', [userId]);
+      await client.query(
+        'UPDATE lastfm_accounts SET needs_reauth=true WHERE user_id=$1 AND connection_id=$2 AND session_secret=$3',
+        [userId, account.connection_id, account.session_secret]
+      );
     }
-    await client.query(`UPDATE lastfm_outbox SET status=$2, attempts=attempts+1, last_error=$3,
-      next_attempt_at=now()+CASE WHEN $4::int IS NOT NULL THEN $4 ELSE LEAST(3600,10*(1<<LEAST(attempts,9))) END*interval '1 second',
-      updated_at=now() WHERE id=ANY($1::bigint[])`,
-    [entries.map(e => e.id), deliveryError.retryable || deliveryError.code === 9 ? 'pending' : 'failed', deliveryError.message, deliveryError.code === 29 ? 300 : null]);
+    await client.query(`UPDATE lastfm_outbox
+      SET status=$2, attempts=attempts+1, last_error=$3,
+          lease_id=NULL, lease_until=NULL,
+          next_attempt_at=now()+CASE WHEN $4::int IS NOT NULL THEN $4 ELSE LEAST(3600,10*(1<<LEAST(attempts,9))) END*interval '1 second',
+          updated_at=now()
+      WHERE id=ANY($1::bigint[]) AND status='pending' AND lease_id=$5`,
+    [entries.map(e => e.id), deliveryError.retryable || deliveryError.code === 9 ? 'pending' : 'failed', deliveryError.message, deliveryError.code === 29 ? 300 : null, leaseId]);
   });
 }
 
@@ -302,7 +327,8 @@ export function startWorker(logger) {
     if (stopped || running || !hasEncryptionKey()) return;
     running = (async () => {
       const { rows } = await query(`SELECT DISTINCT a.user_id FROM lastfm_accounts a JOIN lastfm_outbox o ON o.user_id=a.user_id
-        WHERE a.enabled AND NOT a.needs_reauth AND o.status='pending' AND o.next_attempt_at<=now() LIMIT 100`);
+        WHERE a.enabled AND NOT a.needs_reauth AND o.status='pending' AND o.next_attempt_at<=now()
+          AND (o.lease_until IS NULL OR o.lease_until <= now()) LIMIT 100`);
       for (const row of rows) {
         if (stopped) break;
         try { await processAccount(row.user_id); } catch { logger.error('Last.fm account delivery failed; will retry'); }

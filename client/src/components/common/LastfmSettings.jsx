@@ -41,7 +41,7 @@ export function LastfmSettings() {
   const [error, setError] = useState('');
   const [notice, setNotice] = useState('');
   const [busy, setBusy] = useState(false);
-  const started = useRef(false);
+  const oauthHandledRef = useRef(false);
   const mountedRef = useRef(true);
   const loadAbortRef = useRef(null);
   const loadReqIdRef = useRef(0);
@@ -90,11 +90,11 @@ export function LastfmSettings() {
   }
 
   useEffect(() => {
-    if (started.current) return;
-    started.current = true;
     const params = new URLSearchParams(window.location.search);
     const state = params.get('lastfm_state'), token = params.get('token');
     if (state) {
+      if (oauthHandledRef.current) return undefined;
+      oauthHandledRef.current = true;
       const url = new URL(window.location.href);
       url.searchParams.delete('lastfm_state'); url.searchParams.delete('token');
       window.history.replaceState(window.history.state, '', url.pathname + url.search);
@@ -102,12 +102,26 @@ export function LastfmSettings() {
         if (!token) throw new Error('Authorization was cancelled. Connect again.');
         await api.lastfmComplete({ state, token });
       }, { syncDraft: true });
-    } else {
-      load(0).catch((e) => {
-        if (mountedRef.current && e?.name !== 'AbortError') setError(e.message);
-      });
+      return undefined;
     }
+    if (oauthHandledRef.current) return undefined;
+    load(0).catch((e) => {
+      if (mountedRef.current && e?.name !== 'AbortError') setError(e.message);
+    });
+    return () => {
+      loadAbortRef.current?.abort();
+    };
   }, []);
+
+  const toggleEditingKey = () => {
+    setEditingKey((prev) => {
+      if (prev) {
+        setApiKeyInput('');
+        setApiSecretInput('');
+      }
+      return !prev;
+    });
+  };
 
   const handleSaveCredentials = event => {
     event.preventDefault();
@@ -251,7 +265,7 @@ export function LastfmSettings() {
                   {status.customKeyHint && <code>••••{status.customKeyHint}</code>}
                 </span>
                 <div className="lastfm-credentials-inline-actions">
-                  <button type="button" className="settings-text-button" disabled={busy} onClick={() => setEditingKey(v => !v)}>
+                  <button type="button" className="settings-text-button" disabled={busy} onClick={toggleEditingKey}>
                     {editingKey ? 'Close' : 'Replace'}
                   </button>
                   <button
@@ -276,7 +290,7 @@ export function LastfmSettings() {
                   <KeyRound size={13} />
                   <span>Using server API key</span>
                 </span>
-                <button type="button" className="settings-text-button" disabled={busy} onClick={() => setEditingKey(v => !v)}>
+                <button type="button" className="settings-text-button" disabled={busy} onClick={toggleEditingKey}>
                   {editingKey ? 'Close' : 'Use personal API key'}
                 </button>
               </div>
@@ -296,7 +310,7 @@ export function LastfmSettings() {
         </li>)}</ul> : <div className="lastfm-empty"><Music2 size={21} /><p>Your next listen starts here.</p><span>Completed plays from the web player will appear here.</span></div>}
         <div className="lastfm-history-actions">
           {items.length > 5 && <button type="button" className="settings-text-button" onClick={() => setExpanded(!expanded)}>{expanded ? 'Show less' : `Show all ${items.length}`}</button>}
-          {status.counts.pending > 0 && <button type="button" className="settings-text-button" disabled={busy} onClick={() => action(() => api.lastfmRetry())}>Retry pending errors</button>}
+          {(status.counts.pending > 0 || status.counts.failed > 0) && <button type="button" className="settings-text-button" disabled={busy} onClick={() => action(() => api.lastfmRetry())}>Retry failed &amp; pending</button>}
           {(offset > 0 || items.length === 25) && <nav aria-label="Scrobble history pages"><button type="button" className="settings-icon-button" aria-label="Previous scrobbles" disabled={busy || offset === 0} onClick={() => action(() => Promise.resolve(), { page: Math.max(0, offset - 25) })}><ChevronLeft size={16} /></button><button type="button" className="settings-icon-button" aria-label="Next scrobbles" disabled={busy || items.length < 25} onClick={() => action(() => Promise.resolve(), { page: offset + 25 })}><ChevronRight size={16} /></button></nav>}
         </div>
       </div>}

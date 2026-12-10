@@ -82,12 +82,14 @@ export function PlaylistsView({ onPlaylistClick, user }) {
 
   const mountedRef = useRef(true);
   const loadAbortRef = useRef(null);
+  const playAbortRef = useRef(null);
 
   useEffect(() => {
     mountedRef.current = true;
     return () => {
       mountedRef.current = false;
       loadAbortRef.current?.abort();
+      playAbortRef.current?.abort();
     };
   }, []);
 
@@ -136,8 +138,12 @@ export function PlaylistsView({ onPlaylistClick, user }) {
 
   const handlePlayPlaylist = async (e, playlist) => {
     e.stopPropagation();
+    playAbortRef.current?.abort();
+    const controller = new AbortController();
+    playAbortRef.current = controller;
     try {
-      const data = await api.playlist(playlist.id);
+      const data = await api.playlist(playlist.id, { signal: controller.signal });
+      if (!mountedRef.current || controller.signal.aborted) return;
       const tracks = (Array.isArray(data?.tracks) ? data.tracks : []).filter(
         (t) => t.available !== false,
       );
@@ -148,6 +154,7 @@ export function PlaylistsView({ onPlaylistClick, user }) {
         toast('This playlist has no available tracks', 'info');
       }
     } catch (err) {
+      if (err?.name === 'AbortError' || controller.signal.aborted || !mountedRef.current) return;
       toast(`Failed to play: ${err.message}`, 'error');
     }
   };

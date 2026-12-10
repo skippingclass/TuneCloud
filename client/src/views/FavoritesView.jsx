@@ -57,40 +57,53 @@ export function FavoritesView({
   const [actionLoading, setActionLoading] = useState(false);
 
   const { currentTrack, playTrack } = usePlayer();
-  const { starredTrackIds, starredAlbumIds, starredArtistIds } = useFavorites();
+  const { mutationVersion } = useFavorites();
 
   const reqIdRef = useRef(0);
   const abortRef = useRef(null);
+  const actionAbortRef = useRef(null);
+  const mountedRef = useRef(true);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      actionAbortRef.current?.abort();
+    };
+  }, []);
 
   // Debounce track search
   useEffect(() => {
     const trimmed = trackFilter.trim();
+    if (trimmed === debouncedTrackQuery) return undefined;
     const timer = setTimeout(() => {
       setDebouncedTrackQuery(trimmed);
       setTrackPage(1);
     }, 150);
     return () => clearTimeout(timer);
-  }, [trackFilter]);
+  }, [trackFilter, debouncedTrackQuery]);
 
   // Debounce album search
   useEffect(() => {
     const trimmed = albumFilter.trim();
+    if (trimmed === debouncedAlbumQuery) return undefined;
     const timer = setTimeout(() => {
       setDebouncedAlbumQuery(trimmed);
       setAlbumPage(1);
     }, 150);
     return () => clearTimeout(timer);
-  }, [albumFilter]);
+  }, [albumFilter, debouncedAlbumQuery]);
 
   // Debounce artist search
   useEffect(() => {
     const trimmed = artistFilter.trim();
+    if (trimmed === debouncedArtistQuery) return undefined;
     const timer = setTimeout(() => {
       setDebouncedArtistQuery(trimmed);
       setArtistPage(1);
     }, 150);
     return () => clearTimeout(timer);
-  }, [artistFilter]);
+  }, [artistFilter, debouncedArtistQuery]);
 
   // Load Tracks when on tracks tab
   useEffect(() => {
@@ -133,7 +146,7 @@ export function FavoritesView({
       });
 
     return () => controller.abort();
-  }, [tab, trackPage, debouncedTrackQuery, starredTrackIds.size]);
+  }, [tab, trackPage, debouncedTrackQuery, mutationVersion]);
 
   // Load Albums when on albums tab
   useEffect(() => {
@@ -176,7 +189,7 @@ export function FavoritesView({
       });
 
     return () => controller.abort();
-  }, [tab, albumPage, debouncedAlbumQuery, starredAlbumIds.size]);
+  }, [tab, albumPage, debouncedAlbumQuery, mutationVersion]);
 
   // Load Artists when on artists tab
   useEffect(() => {
@@ -219,7 +232,7 @@ export function FavoritesView({
       });
 
     return () => controller.abort();
-  }, [tab, artistPage, debouncedArtistQuery, starredArtistIds.size]);
+  }, [tab, artistPage, debouncedArtistQuery, mutationVersion]);
 
   // Load unfiltered summary counts for header and tab badges
   useEffect(() => {
@@ -234,23 +247,27 @@ export function FavoritesView({
       })
       .catch(() => {});
     return () => controller.abort();
-  }, [starredTrackIds.size, starredAlbumIds.size, starredArtistIds.size]);
+  }, [mutationVersion]);
 
-  const fetchAllMatchingFavoriteTracks = async () => {
+  const fetchAllMatchingFavoriteTracks = async (signal) => {
     const params = {
       type: 'tracks',
       all: true,
     };
     if (debouncedTrackQuery) params.q = debouncedTrackQuery;
-    const res = await api.favorites(params);
+    const res = await api.favorites(params, { signal });
     const list = Array.isArray(res) ? res : (res?.tracks || []);
     return list.filter((t) => t.available !== false);
   };
 
   const handlePlayAll = async () => {
+    actionAbortRef.current?.abort();
+    const controller = new AbortController();
+    actionAbortRef.current = controller;
     setActionLoading(true);
     try {
-      const allAvailable = await fetchAllMatchingFavoriteTracks();
+      const allAvailable = await fetchAllMatchingFavoriteTracks(controller.signal);
+      if (!mountedRef.current || controller.signal.aborted) return;
       if (allAvailable.length > 0) {
         playTrack(allAvailable[0], allAvailable);
         toast(`Playing ${allAvailable.length} liked tracks`, 'success');
@@ -258,16 +275,23 @@ export function FavoritesView({
         toast('No available liked tracks to play', 'info');
       }
     } catch (err) {
+      if (err?.name === 'AbortError' || controller.signal.aborted || !mountedRef.current) return;
       toast(`Failed to play liked songs: ${err.message}`, 'error');
     } finally {
-      setActionLoading(false);
+      if (mountedRef.current && actionAbortRef.current === controller) {
+        setActionLoading(false);
+      }
     }
   };
 
   const handleShufflePlay = async () => {
+    actionAbortRef.current?.abort();
+    const controller = new AbortController();
+    actionAbortRef.current = controller;
     setActionLoading(true);
     try {
-      const allAvailable = await fetchAllMatchingFavoriteTracks();
+      const allAvailable = await fetchAllMatchingFavoriteTracks(controller.signal);
+      if (!mountedRef.current || controller.signal.aborted) return;
       if (allAvailable.length > 0) {
         const shuffled = shuffleTracks(allAvailable);
         playTrack(shuffled[0], shuffled);
@@ -276,19 +300,29 @@ export function FavoritesView({
         toast('No available liked tracks to play', 'info');
       }
     } catch (err) {
+      if (err?.name === 'AbortError' || controller.signal.aborted || !mountedRef.current) return;
       toast(`Failed to play liked songs: ${err.message}`, 'error');
     } finally {
-      setActionLoading(false);
+      if (mountedRef.current && actionAbortRef.current === controller) {
+        setActionLoading(false);
+      }
     }
   };
 
   const handlePlayAlbum = async (album) => {
+    actionAbortRef.current?.abort();
+    const controller = new AbortController();
+    actionAbortRef.current = controller;
     try {
-      const res = await api.album(album.id);
+      const res = await api.album(album.id, { signal: controller.signal });
+      if (!mountedRef.current || controller.signal.aborted) return;
       const rawTracks = res?.tracks || (Array.isArray(res) ? res : []);
       const available = rawTracks.filter((t) => t.available !== false);
       if (available.length > 0) playTrack(available[0], available);
-    } catch {}
+    } catch (err) {
+      if (err?.name === 'AbortError' || controller.signal.aborted || !mountedRef.current) return;
+      toast(`Failed to play album: ${err?.message || 'Try again'}`, 'error');
+    }
   };
 
   const trackTotalPages = Math.ceil(filteredTracksTotal / DEFAULT_FAVORITES_PAGE_SIZE) || 1;

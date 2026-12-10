@@ -116,6 +116,8 @@ export function useTrackLyrics(track, enabled) {
       return;
     }
     if (payload?.response) {
+      request.current?.abort();
+      request.current = null;
       const nextData = buildLyricsData(payload.response, track?.duration || 0);
       if (!nextData.notFound) {
         nextData._duration = track?.duration || 0;

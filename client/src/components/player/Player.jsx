@@ -29,7 +29,7 @@ export function Player({ onGoToAlbum, onGoToArtist, onAddToPlaylist }) {
         ['INPUT', 'TEXTAREA', 'SELECT', 'BUTTON', 'A', 'TR'].includes(target?.tagName)
         || target?.isContentEditable
         || target?.getAttribute?.('role') === 'button'
-        || document.querySelector('[role="alertdialog"], [role="dialog"]:not(.lyrics-modal), .lyrics-tools-popover')
+        || document.querySelector('[role="alertdialog"], [role="dialog"]:not(.full-player), .lyrics-tools-popover')
       ) return;
       const livePos = audioRef?.current && Number.isFinite(audioRef.current.currentTime)
         ? (streamOffsetRef?.current || 0) + audioRef.current.currentTime

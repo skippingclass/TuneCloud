@@ -20,6 +20,7 @@ import {
   User,
 } from 'lucide-react';
 import { api } from '../api.js';
+import { cssUrl } from '../utils/css.js';
 import { TrackRow } from '../components/cards/TrackRow.jsx';
 import { CreatePlaylistModal } from '../components/modals/CreatePlaylistModal.jsx';
 import { usePlayer } from '../context/PlayerContext.jsx';
@@ -36,12 +37,10 @@ function formatDuration(sec) {
   return `${m} min`;
 }
 
-function PlaylistHeroCover({ playlist, tracks }) {
-  const covers = (playlist?.sample_covers || [])
-    .concat(tracks?.map((t) => t.cover_path).filter(Boolean) || [])
-    .filter(Boolean);
-
-  const uniqueCovers = Array.from(new Set(covers));
+function PlaylistHeroCover({ tracks }) {
+  const uniqueCovers = Array.from(
+    new Set((tracks || []).map((t) => t.cover_path).filter(Boolean))
+  );
 
   if (uniqueCovers.length >= 4) {
     return (
@@ -58,7 +57,7 @@ function PlaylistHeroCover({ playlist, tracks }) {
     );
   }
 
-  const singleCover = uniqueCovers[0] || playlist?.cover_path;
+  const singleCover = uniqueCovers[0] || null;
   if (singleCover) {
     return (
       <img
@@ -88,27 +87,51 @@ export function PlaylistDetailView({
   const [data, setData] = useState(null);
   const [loading, setLoading] = useState(true);
   const [reordering, setReordering] = useState(false);
+  const [mutating, setMutating] = useState(false);
   const { confirm, confirmation } = useConfirmation();
   const [editingModal, setEditingModal] = useState(false);
   const { currentTrack, isPlaying, playTrack, togglePlay } = usePlayer();
 
   const loadVersion = useRef(0);
+  const loadAbortRef = useRef(null);
+  const mountedRef = useRef(true);
+  const mutatingRef = useRef(false);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      loadAbortRef.current?.abort();
+    };
+  }, []);
+
   const loadPlaylist = async () => {
+    loadAbortRef.current?.abort();
+    const controller = new AbortController();
+    loadAbortRef.current = controller;
     const version = ++loadVersion.current;
     setLoading(true);
     try {
-      const res = await api.playlist(playlist.id);
-      if (version === loadVersion.current) setData(res);
+      const res = await api.playlist(playlist.id, { signal: controller.signal });
+      if (mountedRef.current && !controller.signal.aborted && version === loadVersion.current) {
+        setData(res);
+      }
     } catch (err) {
+      if (err?.name === 'AbortError' || controller.signal.aborted || !mountedRef.current) return;
       if (version === loadVersion.current) { setData(null); toast(`Failed to load playlist: ${err.message}`, 'error'); }
     } finally {
-      if (version === loadVersion.current) setLoading(false);
+      if (mountedRef.current && !controller.signal.aborted && version === loadVersion.current) {
+        setLoading(false);
+      }
     }
   };
 
   useEffect(() => {
     loadPlaylist();
-    return () => { loadVersion.current++; };
+    return () => {
+      loadVersion.current++;
+      loadAbortRef.current?.abort();
+    };
   }, [playlist.id]);
 
   const tracks = data?.tracks || [];
@@ -150,41 +173,61 @@ export function PlaylistDetailView({
   };
 
   const handleRemoveTrack = async (track) => {
-    if (!canManage) return;
+    if (!canManage || !data || mutatingRef.current) return;
+    const targetPlaylistId = data.id;
+    mutatingRef.current = true;
+    setMutating(true);
     try {
-      await api.removeTrackFromPlaylist(data.id, track.playlist_track_id);
-      setData((prev) => ({
-        ...prev,
-        tracks: prev.tracks.filter((t) => t.playlist_track_id !== track.playlist_track_id),
-        track_count: Math.max(0, (prev.track_count || 1) - 1),
-        duration: Math.max(0, (prev.duration || 0) - (track.duration || 0)),
-      }));
+      await api.removeTrackFromPlaylist(targetPlaylistId, track.playlist_track_id);
+      if (!mountedRef.current) return;
+      setData((prev) => {
+        if (!prev || prev.id !== targetPlaylistId) return prev;
+        const nextTracks = (prev.tracks || []).filter((t) => t.playlist_track_id !== track.playlist_track_id);
+        return {
+          ...prev,
+          tracks: nextTracks,
+          track_count: nextTracks.length,
+          duration: Math.max(0, (prev.duration || 0) - (track.duration || 0)),
+        };
+      });
       toast(`Removed "${track.title || track.file_name}" from playlist`, 'info');
     } catch (err) {
-      toast(`Failed to remove track: ${err.message}`, 'error');
+      if (mountedRef.current) toast(`Failed to remove track: ${err.message}`, 'error');
+    } finally {
+      mutatingRef.current = false;
+      if (mountedRef.current) setMutating(false);
     }
   };
 
   const handleMoveTrack = async (index, direction) => {
-    if (!canManage || reordering) return;
+    if (!canManage || !data || reordering || mutatingRef.current) return;
     const targetIndex = index + direction;
     if (targetIndex < 0 || targetIndex >= tracks.length) return;
+    const targetPlaylistId = data.id;
 
     const newTracks = [...tracks];
     const [moved] = newTracks.splice(index, 1);
     newTracks.splice(targetIndex, 0, moved);
 
+    mutatingRef.current = true;
     setReordering(true);
-    setData((prev) => ({ ...prev, tracks: newTracks }));
+    setMutating(true);
+    setData((prev) => (prev && prev.id === targetPlaylistId ? { ...prev, tracks: newTracks } : prev));
 
     try {
       const playlistTrackIds = newTracks.map((t) => t.playlist_track_id);
-      await api.reorderPlaylist(data.id, playlistTrackIds);
+      await api.reorderPlaylist(targetPlaylistId, playlistTrackIds);
     } catch (err) {
-      toast(`Failed to update order: ${err.message}`, 'error');
-      loadPlaylist();
+      if (mountedRef.current) {
+        toast(`Failed to update order: ${err.message}`, 'error');
+        loadPlaylist();
+      }
     } finally {
-      setReordering(false);
+      mutatingRef.current = false;
+      if (mountedRef.current) {
+        setReordering(false);
+        setMutating(false);
+      }
     }
   };
 
@@ -233,16 +276,19 @@ export function PlaylistDetailView({
       {/* Hero Showcase Header */}
       <div className="glass-panel p-5 sm:p-8 rounded-3xl border border-white/[0.08] relative overflow-hidden flex flex-col sm:flex-row gap-6 sm:gap-8 items-center sm:items-end">
         {/* Ambient Blur */}
-        {data.cover_path && (
-          <div
-            className="absolute -inset-10 bg-cover bg-center opacity-20 filter blur-3xl pointer-events-none"
-            style={{ backgroundImage: `url(${api.coverUrl(data.cover_path)})` }}
-          />
-        )}
+        {(() => {
+          const heroCoverPath = tracks.find((t) => t.cover_path)?.cover_path || null;
+          return heroCoverPath ? (
+            <div
+              className="absolute -inset-10 bg-cover bg-center opacity-20 filter blur-3xl pointer-events-none"
+              style={{ backgroundImage: cssUrl(api.coverUrl(heroCoverPath)) }}
+            />
+          ) : null;
+        })()}
 
         {/* Large Cover */}
         <div className="w-40 h-40 sm:w-56 sm:h-56 rounded-2xl overflow-hidden bg-surface-900 shrink-0 ring-1 ring-white/[0.12] shadow-glass-lg relative z-10 flex items-center justify-center">
-          <PlaylistHeroCover playlist={data} tracks={tracks} />
+          <PlaylistHeroCover tracks={tracks} />
         </div>
 
         {/* Info & Meta */}
@@ -405,7 +451,7 @@ export function PlaylistDetailView({
                             onClick={(e) => e.stopPropagation()}
                           >
                             <button
-                              disabled={reordering || index === 0}
+                              disabled={reordering || mutating || index === 0}
                               onClick={() => handleMoveTrack(index, -1)}
                               className="p-1 hover:text-white disabled:opacity-20 disabled:cursor-not-allowed rounded"
                               title="Move up"
@@ -413,7 +459,7 @@ export function PlaylistDetailView({
                               <ChevronUp className="w-3.5 h-3.5" />
                             </button>
                             <button
-                              disabled={reordering || index === tracks.length - 1}
+                              disabled={reordering || mutating || index === tracks.length - 1}
                               onClick={() => handleMoveTrack(index, 1)}
                               className="p-1 hover:text-white disabled:opacity-20 disabled:cursor-not-allowed rounded"
                               title="Move down"
@@ -438,12 +484,12 @@ export function PlaylistDetailView({
           playlist={data}
           onClose={() => setEditingModal(false)}
           onSaved={(updated) => {
-            setData((prev) => ({
+            setData((prev) => (prev ? {
               ...prev,
               name: updated.name,
               comment: updated.comment,
               is_public: updated.is_public,
-            }));
+            } : prev));
           }}
         />
       )}

@@ -186,6 +186,7 @@ export function LyricsToolsPopover({
       setSearchedTrackId(targetTrackId);
     } catch (err) {
       if (!controller.signal.aborted && err?.name !== 'AbortError' && mountedRef.current && currentTrackIdRef.current === targetTrackId) {
+        setSearchedTrackId(targetTrackId);
         setSearchError('Could not search lyric providers.');
       }
     } finally {
@@ -198,10 +199,10 @@ export function LyricsToolsPopover({
 
   // Auto-run search once when opening Match tab for a track
   useEffect(() => {
-    if (open && tab === 'match' && track?.id && searchedTrackId !== track.id && !searching) {
+    if (open && tab === 'match' && track?.id && searchedTrackId !== track.id) {
       runCandidateSearch(track?.title || track?.file_name || track?.fileName || '', track?.artist || '');
     }
-  }, [open, tab, track?.id, searchedTrackId, searching]);
+  }, [open, tab, track?.id, searchedTrackId]);
 
   if (!open || !track) return null;
 

@@ -43,17 +43,43 @@ export class ApiError extends Error {
   }
 }
 
-function readStoredToken() {
+function readStoredTokenState() {
   try {
-    return typeof localStorage !== 'undefined' ? localStorage.getItem('tunecloud-token') : null;
+    if (typeof localStorage === 'undefined') return { available: false, value: null };
+    return { available: true, value: localStorage.getItem('tunecloud-token') };
   } catch {
-    return null;
+    return { available: false, value: null };
   }
+}
+
+function readStoredToken() {
+  return readStoredTokenState().value;
 }
 
 let token = readStoredToken();
 
+const boundStorageWindows = new WeakSet();
+function ensureStorageListener() {
+  if (typeof window === 'undefined' || typeof window.addEventListener !== 'function') return;
+  if (boundStorageWindows.has(window)) return;
+  boundStorageWindows.add(window);
+  window.addEventListener('storage', (event) => {
+    if (event.key !== 'tunecloud-token') return;
+    const prev = token;
+    const next = event.newValue || null;
+    token = next;
+    if (prev !== next) {
+      authChangedListeners.forEach((fn) => {
+        try { fn(token); } catch {}
+      });
+    }
+  });
+}
+
+ensureStorageListener();
+
 export function setAuthToken(t) {
+  ensureStorageListener();
   const prev = token;
   token = t || null;
   try {
@@ -70,13 +96,16 @@ export function setAuthToken(t) {
 }
 
 export function getAuthToken() {
-  if (token) return token;
-  const stored = readStoredToken();
-  if (stored) token = stored;
+  ensureStorageListener();
+  const stored = readStoredTokenState();
+  if (stored.available) {
+    token = stored.value || null;
+  }
   return token;
 }
 
 export function onAuthExpired(listener) {
+  ensureStorageListener();
   authExpiredListeners.add(listener);
   return () => {
     authExpiredListeners.delete(listener);
@@ -136,7 +165,11 @@ async function fetchJson(url, opts = {}) {
 
     const isLoginEndpoint = url === '/auth/login' || url.startsWith('/auth/login?');
     const isLogoutEndpoint = url === '/auth/logout' || url.startsWith('/auth/logout?');
-    if (res.status === 401 && getAuthToken() === currentToken && !isLoginEndpoint && !isLogoutEndpoint && !skipAuthExpire) {
+    const storedAfter = readStoredTokenState();
+    const tokenStillMatches = Boolean(currentToken)
+      && getAuthToken() === currentToken
+      && (!storedAfter.available || storedAfter.value === currentToken);
+    if (res.status === 401 && tokenStillMatches && !isLoginEndpoint && !isLogoutEndpoint && !skipAuthExpire) {
       emitAuthExpired({ url, status: 401, message: msg });
     }
 

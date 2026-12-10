@@ -113,7 +113,10 @@ export default async function playlistRoutes(fastify) {
   // POST /api/playlists — create new playlist
   fastify.post('/api/playlists', { preHandler: requireAuth }, async (req, reply) => {
     const { name, comment = null, is_public = false, trackIds = [] } = req.body || {};
-    const trimmedName = String(name || '').trim();
+    if (typeof name !== 'string') {
+      return reply.status(400).send({ error: 'Playlist name is required' });
+    }
+    const trimmedName = name.trim();
     if (!trimmedName || trimmedName.length > 200) {
       return reply.status(400).send({ error: 'Playlist name is required' });
     }
@@ -152,7 +155,10 @@ export default async function playlistRoutes(fastify) {
     const params = [playlistId];
 
     if (name !== undefined) {
-      const trimmedName = String(name || '').trim();
+      if (typeof name !== 'string') {
+        return reply.status(400).send({ error: 'Playlist name must be a string' });
+      }
+      const trimmedName = name.trim();
       if (!trimmedName || trimmedName.length > 200) {
         return reply.status(400).send({ error: 'Playlist name cannot be empty' });
       }

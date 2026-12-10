@@ -87,18 +87,143 @@ export function coverContentType(file) {
   return ({ '.png': 'image/png', '.webp': 'image/webp', '.gif': 'image/gif', '.avif': 'image/avif', '.bmp': 'image/bmp' })[path.extname(file).toLowerCase()] || 'image/jpeg';
 }
 
+const RESIZE_BUCKETS = [128, 256, 512, 1024];
+const MAX_CONCURRENT_RESIZES = 4;
+const MAX_RESIZE_QUEUE = 32;
+const MAX_RESIZED_CACHE_BYTES = 150 * 1024 * 1024;
+let activeResizes = 0;
+const resizeWaiters = [];
+const inFlightResizes = new Map();
+let resizeEvictInProgress = false;
+
+export function coverResizeBucket(pixels) {
+  for (const bucket of RESIZE_BUCKETS) {
+    if (pixels <= bucket) return bucket;
+  }
+  return RESIZE_BUCKETS[RESIZE_BUCKETS.length - 1];
+}
+
+function getResizedCoversDir() {
+  return path.join(getCoversDir(), 'resized');
+}
+
+function withResizeSlot(fn) {
+  if (activeResizes < MAX_CONCURRENT_RESIZES) {
+    activeResizes += 1;
+    return Promise.resolve().then(fn).finally(releaseResizeSlot);
+  }
+  if (resizeWaiters.length >= MAX_RESIZE_QUEUE) {
+    const err = new Error('Image resizer busy');
+    err.statusCode = 503;
+    return Promise.reject(err);
+  }
+  return new Promise((resolve, reject) => {
+    resizeWaiters.push({ resolve, reject, fn });
+  });
+}
+
+function releaseResizeSlot() {
+  activeResizes = Math.max(0, activeResizes - 1);
+  const next = resizeWaiters.shift();
+  if (!next) return;
+  activeResizes += 1;
+  Promise.resolve().then(next.fn).then(next.resolve, next.reject).finally(releaseResizeSlot);
+}
+
+async function evictResizedCacheIfNeeded(dir) {
+  if (resizeEvictInProgress) return;
+  resizeEvictInProgress = true;
+  try {
+    const entries = await fsp.readdir(dir, { withFileTypes: true });
+    const files = [];
+    let total = 0;
+    for (const entry of entries) {
+      if (!entry.isFile() || !entry.name.endsWith('.jpg')) continue;
+      const full = path.join(dir, entry.name);
+      try {
+        const st = await fsp.lstat(full);
+        if (!st.isFile() || st.isSymbolicLink()) continue;
+        total += st.size;
+        files.push({ full, size: st.size, atime: Math.max(st.atimeMs || 0, st.mtimeMs || 0) });
+      } catch {}
+    }
+    if (total <= MAX_RESIZED_CACHE_BYTES) return;
+    files.sort((a, b) => a.atime - b.atime);
+    const target = Math.floor(MAX_RESIZED_CACHE_BYTES * 0.8);
+    for (const f of files) {
+      if (total <= target) break;
+      await fsp.unlink(f.full).catch(() => {});
+      total -= f.size;
+    }
+  } catch {
+  } finally {
+    resizeEvictInProgress = false;
+  }
+}
+
+async function getOrCreateResizedCover(file, bucket) {
+  const srcStat = await fsp.stat(file);
+  const key = crypto
+    .createHash('sha256')
+    .update(`${file}\0${srcStat.mtimeMs}\0${srcStat.size}\0${bucket}`)
+    .digest('hex')
+    .slice(0, 32);
+  const resizedDir = getResizedCoversDir();
+  const cachedPath = path.join(resizedDir, `${key}.jpg`);
+
+  try {
+    const st = await fsp.lstat(cachedPath);
+    if (st.isFile() && !st.isSymbolicLink() && st.size > 0) {
+      const now = new Date();
+      fsp.utimes(cachedPath, now, now).catch(() => {});
+      return { cachedPath, buffer: null };
+    }
+  } catch {}
+
+  let pending = inFlightResizes.get(key);
+  if (!pending) {
+    pending = withResizeSlot(async () => {
+      const buffer = await sharp(file, { limitInputPixels: 64000000 })
+        .rotate()
+        .resize(bucket, bucket, { fit: 'inside', withoutEnlargement: true })
+        .jpeg({ quality: 86, mozjpeg: false })
+        .toBuffer();
+      try {
+        await fsp.mkdir(resizedDir, { recursive: true });
+        const tmp = `${cachedPath}.tmp.${process.pid}.${Date.now()}`;
+        await fsp.writeFile(tmp, buffer);
+        await fsp.rename(tmp, cachedPath);
+        evictResizedCacheIfNeeded(resizedDir);
+      } catch {}
+      return { cachedPath: null, buffer };
+    });
+    inFlightResizes.set(key, pending);
+    pending.finally(() => {
+      if (inFlightResizes.get(key) === pending) inFlightResizes.delete(key);
+    });
+  }
+  return pending;
+}
+
 export async function sendCoverFile(req, reply, file, size) {
   if (size !== undefined) {
     const pixels = Number(size);
     if (!Number.isInteger(pixels) || pixels < 1 || pixels > 2048) return reply.code(400).send({ error: 'Image size must be between 1 and 2048' });
+    const bucket = coverResizeBucket(pixels);
     try {
-      const buffer = await sharp(file, { limitInputPixels: 64000000 }).rotate().resize(pixels, pixels, { fit: 'inside', withoutEnlargement: true }).jpeg().toBuffer();
-      return reply
-        .header('Cache-Control', 'no-cache')
+      const result = await getOrCreateResizedCover(file, bucket);
+      reply
+        .header('Cache-Control', 'public, max-age=86400')
         .header('Cross-Origin-Resource-Policy', 'cross-origin')
-        .type('image/jpeg')
-        .send(buffer);
-    } catch { return reply.code(404).send({ error: 'Image cannot be decoded' }); }
+        .type('image/jpeg');
+      if (result.cachedPath) {
+        return reply.send(fs.createReadStream(result.cachedPath));
+      }
+      return reply.send(result.buffer);
+    } catch (err) {
+      if (err?.statusCode === 503) return reply.code(503).send({ error: 'Image resizer busy' });
+      return reply.code(404).send({ error: 'Image cannot be decoded' });
+    }
   }
   reply.header('Cache-Control', 'no-cache').header('Cross-Origin-Resource-Policy', 'cross-origin');
   return reply.type(coverContentType(file)).send(fs.createReadStream(file));

@@ -16,6 +16,7 @@ import {
   User,
 } from "lucide-react";
 import { api } from "../api.js";
+import { cssUrl } from "../utils/css.js";
 import { AlbumCard } from "../components/cards/AlbumCard.jsx";
 import {
   CLOSE_ALBUM_MENUS_EVENT,
@@ -116,9 +117,19 @@ function LikedSongsTile({ onOpen, onPlay }) {
   const { open, pos, menuRef, openAt, close, onMenuKeyDown } = useTileContextMenu();
   const { playTrack, addManyToQueue, playManyNext } = usePlayer();
   const [busy, setBusy] = useState(false);
+  const actionAbortRef = useRef(null);
+  const mountedRef = useRef(true);
 
-  const loadLikedTracks = async () => {
-    const data = await api.favorites({ type: "tracks", all: true });
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      actionAbortRef.current?.abort();
+    };
+  }, []);
+
+  const loadLikedTracks = async (signal) => {
+    const data = await api.favorites({ type: "tracks", all: true }, { signal });
     const rawTracks = data?.tracks || (Array.isArray(data) ? data : []);
     const tracks = rawTracks.filter((t) => t && t.available !== false);
     if (!tracks.length) {
@@ -131,9 +142,18 @@ function LikedSongsTile({ onOpen, onPlay }) {
   const runLiked = async (fn, errLabel) => {
     if (busy) return;
     close();
+    actionAbortRef.current?.abort();
+    const controller = new AbortController();
+    actionAbortRef.current = controller;
     setBusy(true);
-    try { await fn(); } catch (err) { toast(`${errLabel}: ${err?.message || "Try again"}`, "error"); }
-    finally { setBusy(false); }
+    try {
+      await fn(controller.signal);
+    } catch (err) {
+      if (err?.name === "AbortError" || controller.signal.aborted || !mountedRef.current) return;
+      toast(`${errLabel}: ${err?.message || "Try again"}`, "error");
+    } finally {
+      if (mountedRef.current && actionAbortRef.current === controller) setBusy(false);
+    }
   };
 
   const portalTarget = typeof document !== "undefined" ? document.fullscreenElement || document.body : null;
@@ -171,9 +191,9 @@ function LikedSongsTile({ onOpen, onPlay }) {
           </button>
           <button type="button" role="menuitem" disabled={busy} className="track-context-action" onClick={(e) => {
             e.stopPropagation();
-            runLiked(async () => {
-              const tracks = await loadLikedTracks();
-              if (!tracks) return;
+            runLiked(async (signal) => {
+              const tracks = await loadLikedTracks(signal);
+              if (!tracks || signal.aborted || !mountedRef.current) return;
               const mixed = shuffleTracks(tracks);
               playTrack(mixed[0], mixed);
             }, "Failed to shuffle liked songs");
@@ -182,9 +202,9 @@ function LikedSongsTile({ onOpen, onPlay }) {
           </button>
           <button type="button" role="menuitem" disabled={busy} className="track-context-action" onClick={(e) => {
             e.stopPropagation();
-            runLiked(async () => {
-              const tracks = await loadLikedTracks();
-              if (!tracks) return;
+            runLiked(async (signal) => {
+              const tracks = await loadLikedTracks(signal);
+              if (!tracks || signal.aborted || !mountedRef.current) return;
               playManyNext(tracks);
               toast("Playing Liked Songs next", "success");
             }, "Failed to queue liked songs");
@@ -193,9 +213,9 @@ function LikedSongsTile({ onOpen, onPlay }) {
           </button>
           <button type="button" role="menuitem" disabled={busy} className="track-context-action" onClick={(e) => {
             e.stopPropagation();
-            runLiked(async () => {
-              const tracks = await loadLikedTracks();
-              if (!tracks) return;
+            runLiked(async (signal) => {
+              const tracks = await loadLikedTracks(signal);
+              if (!tracks || signal.aborted || !mountedRef.current) return;
               addManyToQueue(tracks);
               toast("Added Liked Songs to queue", "success");
             }, "Failed to queue liked songs");
@@ -350,6 +370,16 @@ export function HomeView({ onAlbumClick, onArtistClick, onNavigate }) {
   const [rediscoverOffset, setRediscoverOffset] = useState(0);
 
   const { playTrack } = usePlayer();
+  const actionAbortRef = useRef(null);
+  const mountedRef = useRef(true);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      actionAbortRef.current?.abort();
+    };
+  }, []);
 
   useEffect(() => {
     const controller = new AbortController();
@@ -397,8 +427,12 @@ export function HomeView({ onAlbumClick, onArtistClick, onNavigate }) {
 
   const handlePlayAlbum = useCallback(
     async (album, shouldShuffle = false) => {
+      actionAbortRef.current?.abort();
+      const controller = new AbortController();
+      actionAbortRef.current = controller;
       try {
-        const rawTracks = await api.album(album.id);
+        const rawTracks = await api.album(album.id, { signal: controller.signal });
+        if (!mountedRef.current || controller.signal.aborted) return;
         const listRaw = Array.isArray(rawTracks) ? rawTracks : rawTracks?.tracks || [];
         const tracks = listRaw.filter((t) => t.available !== false);
         if (tracks.length > 0) {
@@ -408,6 +442,7 @@ export function HomeView({ onAlbumClick, onArtistClick, onNavigate }) {
           playTrack(list[0], list);
         }
       } catch (err) {
+        if (err?.name === "AbortError" || controller.signal.aborted || !mountedRef.current) return;
         toast(`Failed to play album: ${err.message}`, "error");
       }
     },
@@ -423,8 +458,12 @@ export function HomeView({ onAlbumClick, onArtistClick, onNavigate }) {
   );
 
   const handlePlayLikedSongs = async () => {
+    actionAbortRef.current?.abort();
+    const controller = new AbortController();
+    actionAbortRef.current = controller;
     try {
-      const data = await api.favorites({ type: "tracks", all: true });
+      const data = await api.favorites({ type: "tracks", all: true }, { signal: controller.signal });
+      if (!mountedRef.current || controller.signal.aborted) return;
       const rawTracks = data?.tracks || (Array.isArray(data) ? data : []);
       const tracks = rawTracks.filter((t) => t.available !== false);
       if (tracks.length > 0) {
@@ -434,6 +473,7 @@ export function HomeView({ onAlbumClick, onArtistClick, onNavigate }) {
         toast("No liked tracks yet — click heart to like tracks", "info");
       }
     } catch (err) {
+      if (err?.name === "AbortError" || controller.signal.aborted || !mountedRef.current) return;
       toast(`Failed to play liked songs: ${err.message}`, "error");
     }
   };
@@ -614,7 +654,7 @@ export function HomeView({ onAlbumClick, onArtistClick, onNavigate }) {
             <div
               className="spotlight-atmosphere"
               style={{
-                backgroundImage: `url(${api.coverUrl(spotlightAlbum.cover_path)})`,
+                backgroundImage: cssUrl(api.coverUrl(spotlightAlbum.cover_path)),
               }}
             />
           )}

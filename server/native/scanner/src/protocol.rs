@@ -102,8 +102,14 @@ fn parse_valid_path(value: Option<&Value>) -> Option<PathBuf> {
 
 fn parse_u64_opt(value: Option<&Value>) -> u64 {
     match value {
-        Some(Value::String(s)) => s.parse::<u64>().unwrap_or(u64::MAX),
-        Some(Value::Number(n)) => n.as_u64().unwrap_or(u64::MAX),
+        Some(Value::String(s)) => s
+            .parse::<u64>()
+            .or_else(|_| s.parse::<i64>().map(|v| v as u64))
+            .unwrap_or(u64::MAX),
+        Some(Value::Number(n)) => n
+            .as_u64()
+            .or_else(|| n.as_i64().map(|v| v as u64))
+            .unwrap_or(u64::MAX),
         _ => u64::MAX,
     }
 }

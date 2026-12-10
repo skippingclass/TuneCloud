@@ -277,17 +277,20 @@ async function searchSpotifyArtist(name) {
     const match = pickBestArtistMatch(artists, name, {
       getName: (a) => a.name,
       getPopularity: (a) => a.followers?.total || 0,
-      hasImage: (a) => Boolean(a.images?.length && a.images[0]?.url),
+      hasImage: (a) => Boolean(Array.isArray(a.images) && a.images.some((img) => isSafeArtistImageUrl(img?.url))),
     });
     if (!match) return { status: 'not_found' };
+
+    const safeImages = (match.images || []).map((img) => img?.url).filter(isSafeArtistImageUrl);
+    if (!safeImages.length) return { status: 'not_found' };
 
     return {
       status: 'found',
       artist: {
         id: match.id,
         name: match.name,
-        image: match.images[0].url,
-        thumbnail: match.images[match.images.length - 1]?.url || match.images[0].url,
+        image: safeImages[0],
+        thumbnail: safeImages[safeImages.length - 1] || safeImages[0],
         followers: match.followers?.total || 0,
         genres: match.genres || [],
         source: 'spotify',
@@ -324,16 +327,17 @@ async function searchDeezerArtist(name) {
       const list = data?.data || [];
       if (!list.length) continue;
 
+      const isSafeDeezerImg = (u) => isValidDeezerArtistImage(u) && isSafeArtistImageUrl(u);
       const match = pickBestArtistMatch(list, q, {
         getName: (a) => a.name,
         getPopularity: (a) => a.nb_fan || 0,
-        hasImage: (a) => isValidDeezerArtistImage(a.picture_xl || a.picture_big || a.picture_medium || a.picture),
+        hasImage: (a) => [a.picture_xl, a.picture_big, a.picture_medium, a.picture].some(isSafeDeezerImg),
       });
 
       if (match) {
-        const image = [match.picture_xl, match.picture_big, match.picture_medium, match.picture].find(isValidDeezerArtistImage);
+        const image = [match.picture_xl, match.picture_big, match.picture_medium, match.picture].find(isSafeDeezerImg);
         if (!image) continue;
-        const thumbnail = [match.picture_medium, match.picture_small, image].find(isValidDeezerArtistImage) || image;
+        const thumbnail = [match.picture_medium, match.picture_small, image].find(isSafeDeezerImg) || image;
 
         return {
           status: 'found',

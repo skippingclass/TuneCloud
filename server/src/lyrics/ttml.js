@@ -97,7 +97,8 @@ function parseTimeUnit(rawValue, msPerUnit) {
 
   const num = Number(value);
   if (Number.isFinite(num) && num >= 0) {
-    return Math.floor(num * msPerUnit);
+    const ms = Math.floor(num * msPerUnit);
+    return Number.isSafeInteger(ms) && ms >= 0 ? ms : null;
   }
   return null;
 }
@@ -121,11 +122,14 @@ export function parseTtmlTimestamp(timeStr) {
     const raw = parts[i].trim();
     if (!/^\d+$/.test(raw)) return null;
     const units = Number(raw);
+    if (!Number.isSafeInteger(units) || units < 0) return null;
     const scale = i + 2 === parts.length ? 60000 : 3600000;
-    clockMs += units * scale;
+    const delta = units * scale;
+    if (!Number.isSafeInteger(delta) || !Number.isSafeInteger(clockMs + delta)) return null;
+    clockMs += delta;
   }
   const secMs = parseTimeUnit(parts[parts.length - 1], 1000);
-  if (secMs === null) return null;
+  if (secMs === null || !Number.isSafeInteger(clockMs + secMs)) return null;
   return clockMs + secMs;
 }
 
@@ -136,12 +140,52 @@ export function formatSeconds(ms) {
   return `${sec}.${String(rem).padStart(3, '0')}s`;
 }
 
+function isAttrNameStart(code) {
+  return (code >= 65 && code <= 90) || (code >= 97 && code <= 122) || code === 95;
+}
+
+function isAttrNameChar(code) {
+  return isAttrNameStart(code) || (code >= 48 && code <= 57) || code === 58 || code === 46 || code === 45;
+}
+
+function isSpaceChar(code) {
+  return code === 32 || code === 9 || code === 10 || code === 13 || code === 12;
+}
+
+// Linear O(N) XML attribute scanner (immune to O(N^2) regex backtracking).
 function parseAttributes(attrStr) {
   const attrs = Object.create(null);
-  const re = /([A-Za-z_][\w:.-]*)\s*=\s*(?:"([^"]*)"|'([^']*)')/g;
-  let m;
-  while ((m = re.exec(attrStr)) !== null) {
-    attrs[m[1]] = decodeXmlEntities(m[2] !== undefined ? m[2] : m[3]);
+  const len = attrStr.length;
+  let i = 0;
+  while (i < len) {
+    while (i < len && isSpaceChar(attrStr.charCodeAt(i))) i++;
+    if (i >= len) break;
+    if (!isAttrNameStart(attrStr.charCodeAt(i))) {
+      i++;
+      continue;
+    }
+    const nameStart = i;
+    i++;
+    while (i < len && isAttrNameChar(attrStr.charCodeAt(i))) i++;
+    const name = attrStr.slice(nameStart, i);
+
+    while (i < len && isSpaceChar(attrStr.charCodeAt(i))) i++;
+    if (i >= len || attrStr.charCodeAt(i) !== 61 /* '=' */) {
+      continue;
+    }
+    i++; // consume '='
+    while (i < len && isSpaceChar(attrStr.charCodeAt(i))) i++;
+    if (i >= len) break;
+    const quote = attrStr.charCodeAt(i);
+    if (quote !== 34 /* '"' */ && quote !== 39 /* "'" */) {
+      continue;
+    }
+    i++; // consume opening quote
+    const valStart = i;
+    const closeIdx = attrStr.indexOf(quote === 34 ? '"' : "'", valStart);
+    if (closeIdx < 0) break;
+    attrs[name] = decodeXmlEntities(attrStr.slice(valStart, closeIdx));
+    i = closeIdx + 1;
   }
   return attrs;
 }
@@ -160,6 +204,9 @@ function localTagName(rawName) {
   return colon >= 0 ? rawName.slice(colon + 1) : rawName;
 }
 
+const MAX_XML_TOKENS = 250_000;
+const MAX_NESTING_DEPTH = 64;
+
 /**
  * Lightweight zero-dependency XML tokenizer suitable for TTML documents.
  */
@@ -169,6 +216,7 @@ function tokenizeXml(xml) {
   const len = xml.length;
 
   while (i < len) {
+    if (tokens.length > MAX_XML_TOKENS) return null;
     const lt = xml.indexOf('<', i);
     if (lt < 0) {
       if (i < len) tokens.push({ type: 'text', text: decodeXmlEntities(xml.slice(i)) });
@@ -239,7 +287,7 @@ function assembleRun(chunks, fallbackStartMs) {
       while (leadingWs < piece.length && /\s/.test(piece[leadingWs])) leadingWs++;
       let trailingWs = 0;
       while (trailingWs < piece.length && /\s/.test(piece[piece.length - 1 - trailingWs])) trailingWs++;
-      const trimmed = piece.trim();
+      const trimmed = piece.replace(/\r?\n+/g, ' ').replace(/\s+/g, ' ').trim();
       if (!trimmed) {
         pendingSpace = true;
         continue;
@@ -260,7 +308,7 @@ function assembleRun(chunks, fallbackStartMs) {
       });
       pendingSpace = trailingWs > 0;
     } else if (c.text && c.text.trim()) {
-      const trimmed = c.text.trim();
+      const trimmed = c.text.replace(/\r?\n+/g, ' ').replace(/\s+/g, ' ').trim();
       const insertSpace = calculateShouldInsertSpace(pendingSpace, 0, built, trimmed);
       if (insertSpace && built.length > 0 && !built.endsWith(' ')) {
         built += ' ';
@@ -308,6 +356,7 @@ export function parseTtml(ttmlContent, trackDurationMs = 0) {
   if (!/<(?:[\w-]+:)?tt\b/i.test(raw)) return null;
 
   const tokens = tokenizeXml(raw);
+  if (!tokens) return null;
   let isExplicitlyUnsynced = false;
   let hasAnyWordTimings = false;
   let timedLinesCount = 0;
@@ -425,6 +474,7 @@ export function parseTtml(ttmlContent, trackDurationMs = 0) {
                     skipDepth = 1;
                   } else if (childRole === 'x-bg' || (st.attrs.begin !== undefined && parseTtmlTimestamp(st.attrs.begin) !== null)) {
                     sawChildTimedSpan = true;
+                    break;
                   }
                 }
               } else if (st.type === 'end') {
@@ -436,6 +486,7 @@ export function parseTtml(ttmlContent, trackDurationMs = 0) {
             }
             if (sawChildTimedSpan) {
               // Rewind and process as a container span so child timed/bg spans are parsed properly.
+              if (contextStack.length >= MAX_NESTING_DEPTH) return null;
               idx = nestedStartIdx;
               contextStack.push({
                 tag: 'span',
@@ -531,13 +582,23 @@ export function parseTtml(ttmlContent, trackDurationMs = 0) {
 
     if (leadRun.words.length === 0) {
       if (pBegin === null && hasInvalidBegin) continue;
-      lineText = (leadRun.text || directText).trim();
+      lineText = (leadRun.text || directText).replace(/\r?\n+/g, ' ').replace(/\s+/g, ' ').trim();
     } else {
+      if (totalWords + leadRun.words.length > MAX_WORDS) return null;
       if (pBegin === null) {
-        startMs = Math.min(...leadRun.words.map((w) => w.startMs));
+        let minStart = Infinity;
+        for (const w of leadRun.words) {
+          if (w.startMs < minStart) minStart = w.startMs;
+        }
+        startMs = Number.isFinite(minStart) ? minStart : 0;
       }
       if (pEnd === null || pEnd <= startMs) {
-        endMs = Math.max(startMs, ...leadRun.words.map((w) => (w.endMs > 0 ? w.endMs : w.startMs)));
+        let maxEnd = startMs;
+        for (const w of leadRun.words) {
+          const cand = w.endMs > 0 ? w.endMs : w.startMs;
+          if (cand > maxEnd) maxEnd = cand;
+        }
+        endMs = maxEnd;
       }
     }
 
@@ -546,10 +607,22 @@ export function parseTtml(ttmlContent, trackDurationMs = 0) {
     for (const bgChunks of bgGroupsMap.values()) {
       const bgRun = assembleRun(bgChunks, startMs);
       if (!bgRun.text || isCreditOrNotice(bgRun.text)) continue;
-      const bgStart = bgRun.words.length > 0 ? Math.min(...bgRun.words.map((w) => w.startMs)) : startMs;
-      const bgEnd = bgRun.words.length > 0
-        ? Math.max(bgStart, ...bgRun.words.map((w) => (w.endMs > 0 ? w.endMs : w.startMs)))
-        : endMs;
+      if (totalWords + leadRun.words.length + bgRun.words.length > MAX_WORDS) return null;
+      let bgStart = startMs;
+      let bgEnd = endMs;
+      if (bgRun.words.length > 0) {
+        let minBg = Infinity;
+        for (const w of bgRun.words) {
+          if (w.startMs < minBg) minBg = w.startMs;
+        }
+        bgStart = Number.isFinite(minBg) ? minBg : startMs;
+        let maxBg = bgStart;
+        for (const w of bgRun.words) {
+          const cand = w.endMs > 0 ? w.endMs : w.startMs;
+          if (cand > maxBg) maxBg = cand;
+        }
+        bgEnd = maxBg;
+      }
       const bgSyllables = finalizeSyllables(bgRun.words, bgEnd);
       if (bgSyllables) totalWords += bgSyllables.length;
       background.push({

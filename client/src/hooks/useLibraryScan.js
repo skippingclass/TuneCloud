@@ -148,9 +148,9 @@ export function resetLibraryScanStore() {
   emitState();
 }
 
-onAuthChanged(() => {
+onAuthChanged((nextToken) => {
   resetLibraryScanStore();
-  if (enabledCount > 0) {
+  if (nextToken && enabledCount > 0) {
     poll();
   }
 });

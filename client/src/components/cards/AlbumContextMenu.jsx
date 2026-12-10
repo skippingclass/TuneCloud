@@ -59,6 +59,7 @@ export function useAlbumContextMenu({
   const menuRef = useRef(null);
   const anchorPointRef = useRef({ x: EDGE_MARGIN, y: EDGE_MARGIN });
   const mountedRef = useRef(true);
+  const actionAbortRef = useRef(null);
 
   const actions = useAlbumActions();
   const { isAlbumStarred, toggleFavoriteAlbum } = useFavorites();
@@ -75,10 +76,15 @@ export function useAlbumContextMenu({
     mountedRef.current = true;
     return () => {
       mountedRef.current = false;
+      actionAbortRef.current?.abort();
     };
   }, []);
 
-  const albumId = album?.album_id ?? album?.id ?? null;
+  const rawAlbumId = album?.album_id ?? album?.id ?? null;
+  const albumId = typeof rawAlbumId === 'number' && Number.isInteger(rawAlbumId) && rawAlbumId > 0
+    ? rawAlbumId
+    : (typeof rawAlbumId === 'string' && /^[1-9]\d*$/.test(rawAlbumId) ? Number(rawAlbumId) : null);
+  const hasProvidedTracks = Array.isArray(tracks) && tracks.length > 0;
   const starred = albumId != null ? isAlbumStarred(albumId) : false;
 
   const isCurrentAlbum = Boolean(
@@ -94,7 +100,7 @@ export function useAlbumContextMenu({
 
   const openContextMenu = useCallback(
     (e) => {
-      if (!album || albumId == null) return;
+      if (!album || (albumId == null && !hasProvidedTracks)) return;
       e.preventDefault();
       e.stopPropagation();
       const x = typeof e.clientX === 'number' ? e.clientX : EDGE_MARGIN;
@@ -108,7 +114,7 @@ export function useAlbumContextMenu({
       }
       setMenuOpen(true);
     },
-    [album, albumId, menuId]
+    [album, albumId, hasProvidedTracks, menuId]
   );
 
   useLayoutEffect(() => {
@@ -155,7 +161,7 @@ export function useAlbumContextMenu({
     };
   }, [menuOpen, menuId]);
 
-  const loadPlayableTracks = useCallback(async () => {
+  const loadPlayableTracks = useCallback(async (signal) => {
     if (Array.isArray(tracks) && tracks.length > 0) {
       const playable = tracks.filter((t) => t && t.available !== false);
       if (playable.length === 0) {
@@ -165,7 +171,7 @@ export function useAlbumContextMenu({
       return playable;
     }
     if (albumId == null) return null;
-    const data = await api.album(albumId);
+    const data = await api.album(albumId, { signal });
     const list = Array.isArray(data) ? data : data?.tracks || [];
     const playable = list.filter((t) => t && t.available !== false);
     if (playable.length === 0) {
@@ -179,13 +185,17 @@ export function useAlbumContextMenu({
     async (fn, errorLabel) => {
       if (busy) return;
       closeMenu();
+      actionAbortRef.current?.abort();
+      const controller = new AbortController();
+      actionAbortRef.current = controller;
       setBusy(true);
       try {
-        await fn();
+        await fn(controller.signal);
       } catch (err) {
+        if (err?.name === 'AbortError' || controller.signal.aborted || !mountedRef.current) return;
         toast(`${errorLabel}: ${err?.message || 'Try again'}`, 'error');
       } finally {
-        if (mountedRef.current) setBusy(false);
+        if (mountedRef.current && actionAbortRef.current === controller) setBusy(false);
       }
     },
     [busy, closeMenu]
@@ -203,17 +213,17 @@ export function useAlbumContextMenu({
       onPlay(album);
       return;
     }
-    runAsync(async () => {
-      const playable = await loadPlayableTracks();
-      if (playable) playTrack(playable[0], playable);
+    runAsync(async (signal) => {
+      const playable = await loadPlayableTracks(signal);
+      if (playable && !signal.aborted && mountedRef.current) playTrack(playable[0], playable);
     }, 'Could not play album');
   };
 
   const handleShuffle = (e) => {
     e.stopPropagation();
-    runAsync(async () => {
-      const playable = await loadPlayableTracks();
-      if (!playable) return;
+    runAsync(async (signal) => {
+      const playable = await loadPlayableTracks(signal);
+      if (!playable || signal.aborted || !mountedRef.current) return;
       const mixed = shuffleTracks(playable);
       playTrack(mixed[0], mixed);
     }, 'Could not shuffle album');
@@ -221,9 +231,9 @@ export function useAlbumContextMenu({
 
   const handlePlayNext = (e) => {
     e.stopPropagation();
-    runAsync(async () => {
-      const playable = await loadPlayableTracks();
-      if (!playable) return;
+    runAsync(async (signal) => {
+      const playable = await loadPlayableTracks(signal);
+      if (!playable || signal.aborted || !mountedRef.current) return;
       playManyNext(playable);
       toast(`Playing "${album.title || 'Album'}" next`, 'success');
     }, 'Could not queue album');
@@ -231,9 +241,9 @@ export function useAlbumContextMenu({
 
   const handleAddToQueue = (e) => {
     e.stopPropagation();
-    runAsync(async () => {
-      const playable = await loadPlayableTracks();
-      if (!playable) return;
+    runAsync(async (signal) => {
+      const playable = await loadPlayableTracks(signal);
+      if (!playable || signal.aborted || !mountedRef.current) return;
       addManyToQueue(playable);
       toast(`Added "${album.title || 'Album'}" to queue`, 'success');
     }, 'Could not queue album');
@@ -246,9 +256,9 @@ export function useAlbumContextMenu({
   const handleAddToPlaylist = (e) => {
     e.stopPropagation();
     if (!resolvedAddToPlaylist) return;
-    runAsync(async () => {
-      const playable = await loadPlayableTracks();
-      if (!playable) return;
+    runAsync(async (signal) => {
+      const playable = await loadPlayableTracks(signal);
+      if (!playable || signal.aborted || !mountedRef.current) return;
       resolvedAddToPlaylist(playable);
     }, 'Could not load album tracks');
   };
@@ -350,7 +360,7 @@ export function useAlbumContextMenu({
               <span>Add to Queue</span>
             </button>
 
-            <div className="h-px bg-white/[0.06] my-1" />
+            {(resolvedAddToPlaylist || albumId != null) && <div className="h-px bg-white/[0.06] my-1" />}
 
             {resolvedAddToPlaylist && (
               <button
@@ -365,10 +375,12 @@ export function useAlbumContextMenu({
               </button>
             )}
 
-            <button type="button" role="menuitem" onClick={handleFavorite} className="track-context-action">
-              <Heart size={15} className={starred ? 'fill-current' : ''} />
-              <span>{starred ? 'Remove from Favorites' : 'Like Album'}</span>
-            </button>
+            {albumId != null && (
+              <button type="button" role="menuitem" onClick={handleFavorite} className="track-context-action">
+                <Heart size={15} className={starred ? 'fill-current' : ''} />
+                <span>{starred ? 'Remove from Favorites' : 'Like Album'}</span>
+              </button>
+            )}
 
             {hasSecondaryLinks && <div className="h-px bg-white/[0.06] my-1" />}
 

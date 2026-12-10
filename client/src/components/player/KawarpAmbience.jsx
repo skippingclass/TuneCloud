@@ -56,7 +56,7 @@ export function KawarpAmbience({ coverUrl, isPlaying = true, variant = 'full', c
 
   useEffect(() => {
     if (!dynamicEnabled) {
-      rendererRef.current?.destroy();
+      rendererRef.current?.destroy({ releaseContext: true });
       rendererRef.current = null;
       setWebglState('fallback');
       return undefined;
@@ -127,7 +127,9 @@ export function KawarpAmbience({ coverUrl, isPlaying = true, variant = 'full', c
       canvas.removeEventListener('webglcontextlost', onContextLost);
       canvas.removeEventListener('webglcontextrestored', onContextRestored);
       if (rafId) cancelAnimationFrame(rafId);
-      renderer.destroy();
+      if (!contextLost) {
+        renderer.destroy({ releaseContext: !canvas.isConnected });
+      }
       if (rendererRef.current === renderer) rendererRef.current = null;
       setWebglState('fallback');
     };

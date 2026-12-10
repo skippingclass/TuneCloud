@@ -1,7 +1,7 @@
 import { useTrackSelection } from '../hooks/useTrackSelection.jsx';
 import { shuffled as shuffleTracks } from '../utils/playback.js';
 import { groupTracksByDisc } from '../utils/discs.js';
-import { Fragment, useState, useEffect, useMemo } from 'react';
+import { Fragment, useState, useEffect, useMemo, useRef } from 'react';
 import {
   ArrowLeft,
   Users,
@@ -20,6 +20,7 @@ import {
   Maximize2,
 } from 'lucide-react';
 import { api } from '../api.js';
+import { cssUrl } from '../utils/css.js';
 import { TrackRow } from '../components/cards/TrackRow.jsx';
 import { AlbumCard } from '../components/cards/AlbumCard.jsx';
 import { CoverModal } from '../components/modals/CoverModal.jsx';
@@ -58,6 +59,16 @@ export function ArtistDetailView({
 
   const { currentTrack, playTrack } = usePlayer();
   const { isArtistStarred, toggleFavoriteArtist } = useFavorites();
+  const playAbortRef = useRef(null);
+  const mountedRef = useRef(true);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      playAbortRef.current?.abort();
+    };
+  }, []);
 
   const artistDbId = resolvedArtist?.id || artist?.id;
   const isStarred = artistDbId ? isArtistStarred(artistDbId) : false;
@@ -244,19 +255,31 @@ export function ArtistDetailView({
   };
 
   const handlePlayAlbum = async album => {
+    playAbortRef.current?.abort();
+    const controller = new AbortController();
+    playAbortRef.current = controller;
     try {
       // A release card plays the full album, including in Appears On. The
       // artist's Play All action above plays only tracks involving this artist.
-      const raw = album.album_id ? await api.album(album.album_id) : album.tracks;
+      const raw = album.album_id ? await api.album(album.album_id, { signal: controller.signal }) : album.tracks;
+      if (!mountedRef.current || controller.signal.aborted) return;
       const list = (Array.isArray(raw) ? raw : raw?.tracks || []).filter(t => t.available !== false);
       if (list.length) playTrack(list[0], list);
-    } catch { toast('Could not play this release. Try again.', 'error'); }
+    } catch (err) {
+      if (err?.name === 'AbortError' || controller.signal.aborted || !mountedRef.current) return;
+      toast('Could not play this release. Try again.', 'error');
+    }
   };
 
   const releaseCard = alb => (
-    <AlbumCard key={alb.id} album={{ ...alb, id: alb.album_id || alb.id, artist: alb.artist || displayName }}
-      onClick={() => alb.album_id && onGoToAlbum?.({ ...alb, id: alb.album_id })}
-      onArtistClick={onGoToArtist} onPlay={() => handlePlayAlbum(alb)} />
+    <AlbumCard
+      key={alb.id}
+      album={{ ...alb, id: alb.album_id ?? null, artist: alb.artist || displayName }}
+      tracks={alb.album_id ? null : alb.tracks}
+      onClick={alb.album_id ? () => onGoToAlbum?.({ ...alb, id: alb.album_id }) : undefined}
+      onArtistClick={onGoToArtist}
+      onPlay={() => handlePlayAlbum(alb)}
+    />
   );
 
   return (
@@ -278,7 +301,7 @@ export function ArtistDetailView({
         {heroImage && (
           <div
             className="absolute -inset-16 bg-cover bg-center opacity-30 filter blur-3xl pointer-events-none scale-110"
-            style={{ backgroundImage: `url(${heroImage})` }}
+            style={{ backgroundImage: cssUrl(heroImage) }}
           />
         )}
         <div className="absolute inset-0 bg-gradient-to-t from-surface-950 via-surface-950/60 to-transparent pointer-events-none" />

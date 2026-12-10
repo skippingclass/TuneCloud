@@ -185,7 +185,7 @@ test('Spotify/Deezer request coalescing: concurrent calls share single upstream 
             {
               id: 12345,
               name: 'Coalesced Artist',
-              picture_xl: 'https://cdn.example.com/artist.jpg',
+              picture_xl: 'https://e-cdns-images.dzcdn.net/images/artist/coalesced/1000x1000.jpg',
             },
           ],
         }),
@@ -236,7 +236,7 @@ test('Spotify/Deezer error handling: transient errors are not cached for 24h; no
           {
             id: 999,
             name: 'Recovered Artist',
-            picture_xl: 'https://cdn.example.com/recovered.jpg',
+            picture_xl: 'https://e-cdns-images.dzcdn.net/images/artist/recovered/1000x1000.jpg',
           },
         ],
       }),
@@ -271,7 +271,7 @@ test('Spotify/Deezer image download size limit: rejects images exceeding MAX_IMA
     artistCache.set('huge artist', {
       id: '1',
       name: 'Huge Artist',
-      image: 'https://cdn.example.com/huge.jpg',
+      image: 'https://i.scdn.co/image/huge.jpg',
     });
 
     // 2. Fetch image with Content-Length exceeding limit

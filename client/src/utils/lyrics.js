@@ -3,7 +3,8 @@ const WORD_TIMESTAMP = /<(\d+):(\d{2})(?:[.:](\d{1,3}))?>/g;
 
 function parseStampMs(min, sec, frac, offset) {
   if (Number(sec) >= 60) return null;
-  return Math.max(0, Number(min) * 60000 + Number(sec) * 1000 + Number((frac || '').padEnd(3, '0')) + offset);
+  // Per LRC specification (and server subsonic.js): positive [offset:+N] shifts lyrics earlier.
+  return Math.max(0, Number(min) * 60000 + Number(sec) * 1000 + Number((frac || '').padEnd(3, '0')) - offset);
 }
 
 /**
@@ -118,7 +119,7 @@ export function parseLrc(text, duration = 0) {
     const content = line.slice(prefix.length).replace(/<\d+:\d{2}(?:[.:]\d{1,3})?>/g, '').trim();
     for (const match of prefix.matchAll(TIMESTAMP)) {
       if (Number(match[2]) >= 60) continue;
-      const startMs = Math.max(0, Number(match[1]) * 60000 + Number(match[2]) * 1000 + Number((match[3] || '').padEnd(3, '0')) + offset);
+      const startMs = Math.max(0, Number(match[1]) * 60000 + Number(match[2]) * 1000 + Number((match[3] || '').padEnd(3, '0')) - offset);
       entries.push({ startMs, text: content });
     }
   }

@@ -4,7 +4,7 @@ import { useState, useEffect, useRef } from 'react';
 import { Search, Users, Loader2, ChevronLeft, ChevronRight, ArrowUpDown } from 'lucide-react';
 import { api } from '../api.js';
 import { ArtistCard } from '../components/cards/ArtistCard.jsx';
-import { loadArtistImageCache, saveArtistImageCache } from '../utils/artistImages.js';
+import { getCachedArtistImage, loadArtistImageCache, saveArtistImageCache } from '../utils/artistImages.js';
 
 export const DEFAULT_ARTISTS_PAGE_SIZE = 48;
 
@@ -66,7 +66,7 @@ export function ArtistsView({ onArtistClick }) {
 
         // Enrich missing Spotify images for the current page
         const cache = loadArtistImageCache();
-        const missing = list.filter((a) => !(a.name in cache));
+        const missing = list.filter((a) => a?.name && !Object.hasOwn(cache, a.name));
         if (missing.length > 0) {
           (async () => {
             const BATCH_SIZE = 5;
@@ -82,14 +82,13 @@ export function ArtistsView({ onArtistClick }) {
                     if (controller.signal.aborted) return;
                     if (data?.found && data.artist?.image) {
                       cache[a.name] = data.artist.image;
-                    } else {
+                      chunkChanged = true;
+                    } else if (data?.found === false) {
                       cache[a.name] = 'none';
+                      chunkChanged = true;
                     }
-                    chunkChanged = true;
-                  } catch (err) {
-                    if (err?.name === 'AbortError' || controller.signal.aborted) return;
-                    cache[a.name] = 'none';
-                    chunkChanged = true;
+                  } catch {
+                    // Do not poison localStorage with 'none' on transient network/server errors.
                   }
                 })
               );
@@ -176,11 +175,7 @@ export function ArtistsView({ onArtistClick }) {
               <ArtistCard
                 key={artist.id}
                 artist={artist}
-                image={
-                  artistImages[artist.name] && artistImages[artist.name] !== 'none'
-                    ? artistImages[artist.name]
-                    : null
-                }
+                image={getCachedArtistImage(artist.name, artistImages)}
                 onClick={onArtistClick}
               />
             ))}

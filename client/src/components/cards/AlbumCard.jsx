@@ -12,12 +12,17 @@ function formatDuration(sec) {
   return `${m}:${s.toString().padStart(2, '0')}`;
 }
 
-export function AlbumCard({ album, onClick, onPlay, onArtistClick, onAddToPlaylist, compact = false }) {
+export function AlbumCard({ album, tracks = null, onClick, onPlay, onArtistClick, onAddToPlaylist, compact = false }) {
   const { isAlbumStarred, toggleFavoriteAlbum } = useFavorites();
   const { currentTrack, isPlaying, togglePlay } = usePlayer();
-  const starred = isAlbumStarred(album.id);
+  const rawAlbumId = album.album_id ?? album.id ?? null;
+  const realAlbumId = typeof rawAlbumId === 'number' && Number.isInteger(rawAlbumId) && rawAlbumId > 0
+    ? rawAlbumId
+    : (typeof rawAlbumId === 'string' && /^[1-9]\d*$/.test(rawAlbumId) ? Number(rawAlbumId) : null);
+  const starred = realAlbumId != null ? isAlbumStarred(realAlbumId) : false;
   const { onContextMenu, menuElement } = useAlbumContextMenu({
     album,
+    tracks,
     onOpen: onClick,
     onPlay,
     onArtistClick,
@@ -26,14 +31,14 @@ export function AlbumCard({ album, onClick, onPlay, onArtistClick, onAddToPlayli
 
   const isCurrentAlbum =
     currentTrack &&
-    (currentTrack.album_id != null && album.id != null
-      ? String(currentTrack.album_id) === String(album.id)
+    (currentTrack.album_id != null && realAlbumId != null
+      ? String(currentTrack.album_id) === String(realAlbumId)
       : album.title && currentTrack.album === album.title);
   const isCurrentAlbumPlaying = isCurrentAlbum && isPlaying;
 
   const handleFavoriteClick = (e) => {
     e.stopPropagation();
-    toggleFavoriteAlbum(album.id);
+    if (realAlbumId != null) toggleFavoriteAlbum(realAlbumId);
   };
 
   const handlePlayClick = (e) => {
@@ -74,19 +79,21 @@ export function AlbumCard({ album, onClick, onPlay, onArtistClick, onAddToPlayli
         )}
 
         {/* Favorite heart overlay (top right) */}
-        <button
-          onClick={handleFavoriteClick}
-          className={`absolute top-2 right-2 rounded-full glass-panel transition-all duration-200 z-10 ${
-            compact ? 'p-1.5' : 'p-2'
-          } ${
-            starred
-              ? 'opacity-100 text-accent scale-100'
-              : 'opacity-0 group-hover:opacity-100 text-white/80 hover:text-accent hover:scale-110'
-          }`}
-          title={starred ? 'Unlike' : 'Like'}
-        >
-          <Heart className={`${compact ? 'w-3 h-3' : 'w-3.5 h-3.5'} ${starred ? 'fill-accent' : ''}`} />
-        </button>
+        {realAlbumId != null && (
+          <button
+            onClick={handleFavoriteClick}
+            className={`absolute top-2 right-2 rounded-full glass-panel transition-all duration-200 z-10 ${
+              compact ? 'p-1.5' : 'p-2'
+            } ${
+              starred
+                ? 'opacity-100 text-accent scale-100'
+                : 'opacity-0 group-hover:opacity-100 text-white/80 hover:text-accent hover:scale-110'
+            }`}
+            title={starred ? 'Unlike' : 'Like'}
+          >
+            <Heart className={`${compact ? 'w-3 h-3' : 'w-3.5 h-3.5'} ${starred ? 'fill-accent' : ''}`} />
+          </button>
+        )}
 
         {/* Play / Pause button overlay (bottom right) */}
         {onPlay && (

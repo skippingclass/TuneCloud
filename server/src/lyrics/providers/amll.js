@@ -61,8 +61,20 @@ async function searchAmllItems(target, opts = {}) {
 
 export async function fetchAmllLyrics(meta, opts = {}) {
   const target = prepareTrackMeta(meta);
-  const items = await searchAmllItems(target, opts);
-  for (const item of items) {
+  const baseTimeout = Math.max(500, Number(opts.timeoutMs) || 5000);
+  const deadline = Date.now() + Math.max(baseTimeout, 4500) * 2;
+  const remainingOpts = () => {
+    const remaining = deadline - Date.now();
+    if (remaining <= 0) return null;
+    return { ...opts, timeoutMs: Math.min(baseTimeout, remaining) };
+  };
+
+  const searchOpts = remainingOpts();
+  if (!searchOpts) return null;
+  const items = await searchAmllItems(target, searchOpts);
+  for (const item of items.slice(0, 5)) {
+    const fetchOpts = remainingOpts();
+    if (!fetchOpts) break;
     const idVal = Number(item?.id || 0);
     const filename = String(item?.filename || '').trim();
     if (!(idVal > 0) && !filename) continue;
@@ -73,7 +85,7 @@ export async function fetchAmllLyrics(meta, opts = {}) {
       const param = idVal > 0
         ? new URLSearchParams({ id: String(idVal) })
         : new URLSearchParams({ filename });
-      const res = await fetchAmllTtml(param, target.durationMs, opts);
+      const res = await fetchAmllTtml(param, target.durationMs, fetchOpts);
       if (res) return res;
     }
   }

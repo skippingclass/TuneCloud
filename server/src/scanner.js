@@ -29,7 +29,7 @@ const LIST_STAT_CONCURRENCY = 4;
 const HASH_BACKFILL_BATCH = 128;
 const PG_INT_MAX = 2147483647;
 const MIN_UNIQUE_AUDIO_PAYLOAD_BYTES = 512;
-const MAX_INODE_SENTINEL = 9007199254740991n;
+const MAX_INODE_SENTINEL = 1n << 63n;
 
 export function extractAudioPayload(buf) {
   if (!Buffer.isBuffer(buf) || buf.length === 0) return Buffer.alloc(0);
@@ -104,10 +104,43 @@ function toInt(v) {
   return Number.isFinite(n) && Math.abs(n) <= PG_INT_MAX ? n : null;
 }
 
-function toBigIntStr(v) {
+export function toBigIntStr(v) {
   if (v == null) return null;
+  if (typeof v === 'bigint') {
+    return BigInt.asIntN(64, v).toString();
+  }
+  if (typeof v === 'string' && /^-?\d+$/.test(v.trim())) {
+    try {
+      return BigInt.asIntN(64, BigInt(v.trim())).toString();
+    } catch {
+      return null;
+    }
+  }
   const n = Number(v);
-  return Number.isSafeInteger(n) ? String(n) : null;
+  return Number.isSafeInteger(n) ? BigInt.asIntN(64, BigInt(n)).toString() : null;
+}
+
+function roundBigIntNsToMs(ns) {
+  const floorMs = ns >= 0n ? ns / 1_000_000n : -((-ns + 999_999n) / 1_000_000n);
+  const rem = ns - floorMs * 1_000_000n;
+  return rem >= 500_000n ? floorMs + 1n : floorMs;
+}
+
+export function roundBigIntMtime(stat) {
+  if (typeof stat.mtimeNs === 'bigint') {
+    return new Date(Number(roundBigIntNsToMs(stat.mtimeNs)));
+  }
+  return stat.mtime;
+}
+
+export function roundBigIntBirthtimeMs(stat) {
+  if (typeof stat.birthtimeNs === 'bigint') {
+    if (stat.birthtimeNs <= 0n) return null;
+    return roundBigIntNsToMs(stat.birthtimeNs).toString();
+  }
+  return Number.isFinite(stat.birthtimeMs) && stat.birthtimeMs > 0
+    ? String(Math.round(stat.birthtimeMs))
+    : null;
 }
 
 function cleanStr(v) {
@@ -345,7 +378,14 @@ async function flushTrackBatch(client, items, { hasExistingTracks = true } = {})
       [folders, titles, artistIds]
     );
 
-    const albumUpdates = [];
+    const albumUpdatesById = new Map();
+    const albumUniqueKey = (titleStr, artistIdVal, relKey) =>
+      `${String(titleStr || '').toLowerCase()}\u0000${artistIdVal ?? 'null'}\u0000${relKey ?? ''}`;
+    const existingByUniqueKey = new Map();
+    for (const r of existingAlbumRows) {
+      existingByUniqueKey.set(albumUniqueKey(r.title, r.artist_id, r.release_key), r.id);
+    }
+
     for (const a of albumMetaList) {
       const normFolderLower = a.normFolder.toLowerCase();
       const titleLower = a.title.toLowerCase();
@@ -369,16 +409,29 @@ async function flushTrackBatch(client, items, { hasExistingTracks = true } = {})
       }
 
       if (match) {
-        if (match.folder_path !== a.normFolder || match.title !== a.title || (match.release_key ?? '') !== (a.releaseKey ?? '')) {
-          albumUpdates.push({ id: match.id, folder: a.normFolder, title: a.title, releaseKey: a.releaseKey ?? '' });
+        const nextReleaseKey = a.releaseKey ?? '';
+        const needsUpdate = match.folder_path !== a.normFolder || match.title !== a.title || (match.release_key ?? '') !== nextReleaseKey;
+        if (needsUpdate) {
+          const oldUnique = albumUniqueKey(match.title, match.artist_id, match.release_key);
+          const targetUnique = albumUniqueKey(a.title, match.artist_id, nextReleaseKey);
+          const ownerId = existingByUniqueKey.get(targetUnique);
+          if (ownerId !== undefined && ownerId !== match.id) {
+            // Avoid 23505 unique-key collision by remapping this group onto the existing album holding the target release key.
+            albumMap.set(a.groupKey, ownerId);
+            continue;
+          }
+          existingByUniqueKey.delete(oldUnique);
+          existingByUniqueKey.set(targetUnique, match.id);
+          albumUpdatesById.set(match.id, { id: match.id, folder: a.normFolder, title: a.title, releaseKey: nextReleaseKey });
           match.folder_path = a.normFolder;
           match.title = a.title;
-          match.release_key = a.releaseKey ?? '';
+          match.release_key = nextReleaseKey;
         }
         albumMap.set(a.groupKey, match.id);
       }
     }
 
+    const albumUpdates = [...albumUpdatesById.values()];
     if (albumUpdates.length > 0) {
       await client.query(
         `UPDATE albums AS al
@@ -506,7 +559,7 @@ async function flushTrackBatch(client, items, { hasExistingTracks = true } = {})
     if (updatedPaths.length > 0) {
       await client.query(
         `DELETE FROM track_lyrics l USING tracks t
-         WHERE l.track_id = t.id AND t.file_path = ANY($1::text[]) AND NOT l.manual_override`,
+         WHERE l.track_id = t.id AND t.file_path = ANY($1::text[])`,
         [updatedPaths]
       );
     }
@@ -707,18 +760,17 @@ export async function listAudioFilesJs(musicDir) {
     try {
       const physical = await fs.realpath(e.fullpath());
       if (!isWithinRoot(physicalRoot, physical)) return null;
-      const stat = await fs.stat(physical);
+      const stat = await fs.stat(physical, { bigint: true });
       if (!stat.isFile()) return null;
+      const nlinkNum = Number(stat.nlink);
       return {
         path: path.join(lexicalRoot, path.relative(physicalRoot, e.fullpath())),
-        size: stat.size,
-        mtime: stat.mtime,
+        size: Number(stat.size),
+        mtime: roundBigIntMtime(stat),
         dev: toBigIntStr(stat.dev),
         ino: toBigIntStr(stat.ino),
-        nlink: Number.isFinite(stat.nlink) ? stat.nlink : 1,
-        birthtimeMs: Number.isFinite(stat.birthtimeMs) && stat.birthtimeMs > 0
-          ? String(Math.round(stat.birthtimeMs))
-          : null,
+        nlink: Number.isFinite(nlinkNum) ? nlinkNum : 1,
+        birthtimeMs: roundBigIntBirthtimeMs(stat),
       };
     } catch { return null; }
   });
@@ -1884,18 +1936,17 @@ export async function scanDirectory(
 
 export async function scanSingleFile(filePath) {
   try {
-    const stat = await fs.stat(filePath);
+    const stat = await fs.stat(filePath, { bigint: true });
+    const nlinkNum = Number(stat.nlink);
     const item = await parseTrackFile(
       {
         path: filePath,
-        size: stat.size,
-        mtime: stat.mtime,
+        size: Number(stat.size),
+        mtime: roundBigIntMtime(stat),
         dev: toBigIntStr(stat.dev),
         ino: toBigIntStr(stat.ino),
-        nlink: Number.isFinite(stat.nlink) ? stat.nlink : 1,
-        birthtimeMs: Number.isFinite(stat.birthtimeMs) && stat.birthtimeMs > 0
-          ? String(Math.round(stat.birthtimeMs))
-          : null,
+        nlink: Number.isFinite(nlinkNum) ? nlinkNum : 1,
+        birthtimeMs: roundBigIntBirthtimeMs(stat),
       },
       { withHashes: true, captureCover: false }
     );

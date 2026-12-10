@@ -32,12 +32,18 @@ export function safeRequestSerializer(req) {
 }
 
 const attempts = new Map();
+const inFlightAuth = new Map();
 const WINDOW = 60_000;
+const MAX_CONCURRENT_IP_AUTH = 4;
 
-function pruneAndCheckBucket(bucketKey, limit, now = Date.now()) {
+function currentBucketCount(bucketKey, now = Date.now()) {
   for (const [k, entry] of attempts) if (now >= entry.until) attempts.delete(k);
   const entry = attempts.get(bucketKey);
-  return !entry || now >= entry.until || entry.count < limit;
+  return entry && now < entry.until ? entry.count : 0;
+}
+
+function pruneAndCheckBucket(bucketKey, limit, now = Date.now()) {
+  return currentBucketCount(bucketKey, now) < limit;
 }
 
 function recordBucketFailure(bucketKey, now = Date.now()) {
@@ -67,4 +73,40 @@ export function ipAuthAllowed(ip, now = Date.now()) {
 export function recordIpAuthFailure(ip, now = Date.now()) {
   if (typeof ip !== 'string' || !ip.trim()) return;
   recordBucketFailure(hashBucket('ip', ip), now);
+}
+
+/**
+ * Synchronously reserves an in-flight auth slot before async DB/bcrypt work so
+ * concurrent guesses cannot race past per-account / per-IP failure limits or
+ * saturate the libuv threadpool.
+ */
+export function acquireAuthAttemptSlot(username, ip, now = Date.now()) {
+  if (typeof username !== 'string') return null;
+  const userKey = hashBucket('user', username);
+  const userInFlight = inFlightAuth.get(userKey) || 0;
+  if (currentBucketCount(userKey, now) + userInFlight >= 10) return null;
+
+  const hasIp = typeof ip === 'string' && ip.trim().length > 0;
+  const ipKey = hasIp ? hashBucket('ip', ip) : null;
+  const ipInFlight = ipKey ? (inFlightAuth.get(ipKey) || 0) : 0;
+  if (ipKey && (currentBucketCount(ipKey, now) + ipInFlight >= 20 || ipInFlight >= MAX_CONCURRENT_IP_AUTH)) {
+    return null;
+  }
+
+  inFlightAuth.set(userKey, userInFlight + 1);
+  if (ipKey) inFlightAuth.set(ipKey, ipInFlight + 1);
+
+  let released = false;
+  return () => {
+    if (released) return;
+    released = true;
+    const nextUser = (inFlightAuth.get(userKey) || 1) - 1;
+    if (nextUser <= 0) inFlightAuth.delete(userKey);
+    else inFlightAuth.set(userKey, nextUser);
+    if (ipKey) {
+      const nextIp = (inFlightAuth.get(ipKey) || 1) - 1;
+      if (nextIp <= 0) inFlightAuth.delete(ipKey);
+      else inFlightAuth.set(ipKey, nextIp);
+    }
+  };
 }

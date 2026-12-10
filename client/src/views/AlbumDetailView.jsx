@@ -4,6 +4,7 @@ import { groupTracksByDisc } from '../utils/discs.js';
 import { Fragment, useState, useEffect, useRef, useMemo } from 'react';
 import { Play, Pause, Shuffle, Heart, ArrowLeft, Disc, Clock, Loader2, Maximize2 } from 'lucide-react';
 import { api, onTrackUpdated } from '../api.js';
+import { cssUrl } from '../utils/css.js';
 import { TrackRow } from '../components/cards/TrackRow.jsx';
 import { useAlbumContextMenu } from '../components/cards/AlbumContextMenu.jsx';
 import { CoverModal } from '../components/modals/CoverModal.jsx';
@@ -164,7 +165,7 @@ export function AlbumDetailView({
         {resolvedAlbum.cover_path && (
           <div
             className="absolute -inset-10 bg-cover bg-center opacity-20 filter blur-3xl pointer-events-none"
-            style={{ backgroundImage: `url(${api.coverUrl(resolvedAlbum.cover_path)})` }}
+            style={{ backgroundImage: cssUrl(api.coverUrl(resolvedAlbum.cover_path)) }}
           />
         )}
 

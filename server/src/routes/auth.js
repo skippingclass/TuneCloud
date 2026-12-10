@@ -14,14 +14,17 @@ import {
 } from '../auth.js';
 import { accountLoginAllowed, recordLoginFailure } from '../security.js';
 
+// Precomputed cost-10 bcrypt hash used to equalize login latency for unknown usernames.
+const DUMMY_PASSWORD_HASH = '$2b$10$N9qo8uLOickgx2ZMRZoMyeIjZAgcfl7p92ldGxad68LJZdL17lhWy';
+
 export default async function authRoutes(fastify) {
   fastify.post('/api/auth/register', { preHandler: requireAdmin }, async (req, reply) => {
     const { username, password } = req.body || {};
-    if (!username || !password) {
+    if (typeof username !== 'string' || typeof password !== 'string' || !username || !password) {
       return reply.status(400).send({ error: 'username and password required' });
     }
 
-    const cleanUsername = String(username).trim();
+    const cleanUsername = username.trim();
     if (cleanUsername.length < 3 || cleanUsername.length > 32 || !/^[a-zA-Z0-9_\-.]+$/.test(cleanUsername)) {
       return reply.status(400).send({ error: 'Username must be 3-32 characters (letters, numbers, _, -, .)' });
     }
@@ -70,6 +73,7 @@ export default async function authRoutes(fastify) {
       if (!accountLoginAllowed(username)) return reply.status(429).send({ error: 'Too many login attempts for this account' });
       const { rows } = await query('SELECT * FROM users WHERE username = $1', [username.trim()]);
       if (rows.length === 0) {
+        await verifyPassword(password, DUMMY_PASSWORD_HASH).catch(() => {});
         recordLoginFailure(username);
         return reply.status(401).send({ error: 'Invalid username or password' });
       }

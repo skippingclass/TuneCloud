@@ -5,6 +5,7 @@ import rateLimit from '@fastify/rate-limit';
 import staticFiles from '@fastify/static';
 import fastifyMetrics from 'fastify-metrics';
 import fs from 'fs';
+import crypto from 'crypto';
 import pool, { initDb, query } from './db.js';
 import { initCoversDir } from './cover.js';
 import { setupCustomMetrics } from './metrics.js';
@@ -56,6 +57,33 @@ export async function buildApp() {
     logger: { serializers: { req: safeRequestSerializer },
       redact: ['req.headers.authorization', 'req.headers.cookie', 'res.headers.set-cookie'] },
     trustProxy: trustedProxies(),
+  });
+
+  app.setErrorHandler((err, req, reply) => {
+    const rawStatus = Number(err?.statusCode);
+    const status = Number.isInteger(rawStatus) && rawStatus >= 400 && rawStatus < 600 ? rawStatus : 500;
+    if (status >= 500) {
+      req.log.error(err);
+      return reply.status(status).send({ error: 'Internal server error' });
+    }
+    req.log.warn({ err, statusCode: status }, err?.message || 'Request error');
+    return reply.status(status).send({ error: err?.message || 'Request failed' });
+  });
+
+  app.addHook('onRequest', async (req, reply) => {
+    const reqPath = req.url.split('?')[0];
+    if (reqPath !== '/metrics') return;
+    const expected = (process.env.METRICS_TOKEN || '').trim();
+    if (!expected) return;
+    const authHeader = req.headers.authorization;
+    const provided = typeof authHeader === 'string' && authHeader.startsWith('Bearer ')
+      ? authHeader.slice(7)
+      : '';
+    const a = Buffer.from(provided);
+    const b = Buffer.from(expected);
+    if (a.length !== b.length || !crypto.timingSafeEqual(a, b)) {
+      return reply.status(401).send({ error: 'Unauthorized' });
+    }
   });
 
   app.addHook('preValidation', async (req, reply) => {

@@ -118,13 +118,14 @@ export function startScanInBackground({ full = false, reextractCovers = undefine
     let completed = false;
     try {
       if (!(await isReadableDirectory(musicDir))) {
-        throw new Error(`Music directory not found: ${musicDir}`);
+        throw new Error('Music directory is not available');
       }
       await executeScan({ musicDir, full, reextractCovers: covers, deferHashes: true });
       completed = true;
     } catch (err) {
       console.error('[Scanner] Scan failed:', err);
-      scanProgress = { ...scanProgress, phase: 'error', error: err.message };
+      const safeError = err?.statusCode === 409 ? err.message : 'Library scan failed';
+      scanProgress = { ...scanProgress, phase: 'error', error: safeError };
     } finally {
       endFullJob('scan');
     }
@@ -145,7 +146,7 @@ export default async function scanRoutes(fastify) {
     const musicDir = process.env.MUSIC_DIR;
 
     if (!(await isReadableDirectory(musicDir))) {
-      return reply.status(400).send({ error: `Music directory not found: ${musicDir}` });
+      return reply.status(400).send({ error: 'Music directory not found' });
     }
     if (isFullJobActive()) {
       return reply.status(409).send({
@@ -177,8 +178,10 @@ export default async function scanRoutes(fastify) {
         return { message: 'Scan completed', result };
       } catch (err) {
         req.log.error(err);
-        scanProgress = { ...scanProgress, phase: 'error', error: err.message };
-        return reply.status(err.statusCode === 409 ? 409 : 500).send({ error: err.message });
+        const isConflict = err?.statusCode === 409;
+        const safeError = isConflict ? err.message : 'Library scan failed';
+        scanProgress = { ...scanProgress, phase: 'error', error: safeError };
+        return reply.status(isConflict ? 409 : 500).send({ error: safeError });
       } finally {
         endFullJob('scan');
       }
@@ -199,28 +202,46 @@ export default async function scanRoutes(fastify) {
   });
 
   fastify.post('/api/scan/covers', { preHandler: requireAdmin }, async (req, reply) => {
-    if (!tryStartFullJob('covers')) {
-      return reply.status(409).send({ error: 'Scan already in progress' });
-    }
-
     const rawAlbumId = req.body?.albumId ?? req.query?.albumId;
     const rawAlbumIds = req.body?.albumIds ?? req.query?.albumIds;
     let albumIds = null;
-    if (rawAlbumIds) {
-      const rawList = Array.isArray(rawAlbumIds) ? rawAlbumIds : String(rawAlbumIds).split(',');
-      albumIds = rawList
-        .map((v) => parseIntParam(String(v).trim(), { allowZero: false }))
-        .filter((v) => v !== null);
+    if (rawAlbumIds !== undefined && rawAlbumIds !== null && rawAlbumIds !== '') {
+      let rawList;
+      if (Array.isArray(rawAlbumIds)) {
+        rawList = rawAlbumIds;
+      } else if (typeof rawAlbumIds === 'string' || typeof rawAlbumIds === 'number') {
+        rawList = String(rawAlbumIds).split(',');
+      } else {
+        return reply.status(400).send({ error: 'Invalid albumIds' });
+      }
+      albumIds = [];
+      for (const v of rawList) {
+        if (typeof v !== 'string' && typeof v !== 'number') {
+          return reply.status(400).send({ error: 'Invalid albumIds' });
+        }
+        const trimmed = String(v).trim();
+        if (!trimmed) continue;
+        const parsed = parseIntParam(trimmed, { allowZero: false });
+        if (parsed === null) {
+          return reply.status(400).send({ error: 'Invalid albumIds' });
+        }
+        albumIds.push(parsed);
+      }
     } else if (rawAlbumId != null) {
+      if (typeof rawAlbumId !== 'string' && typeof rawAlbumId !== 'number') {
+        return reply.status(400).send({ error: 'Invalid albumId' });
+      }
       const parsed = parseIntParam(rawAlbumId, { allowZero: false });
       if (parsed === null) {
-        endFullJob('covers');
         return reply.status(400).send({ error: 'Invalid albumId' });
       }
       albumIds = [parsed];
     }
 
     const force = req.body?.force !== false && req.query?.force !== 'false';
+    if (!tryStartFullJob('covers')) {
+      return reply.status(409).send({ error: 'Scan already in progress' });
+    }
     try {
       const start = Date.now();
       const result = await withLibraryAdvisoryLock(() => extractAllMissingCovers({ albumIds, force }));
@@ -228,7 +249,8 @@ export default async function scanRoutes(fastify) {
       return { message: 'Cover extraction completed', result, durationSeconds };
     } catch (err) {
       req.log.error(err);
-      return reply.status(err.statusCode === 409 ? 409 : 500).send({ error: err.message });
+      const isConflict = err?.statusCode === 409;
+      return reply.status(isConflict ? 409 : 500).send({ error: isConflict ? err.message : 'Cover extraction failed' });
     } finally {
       endFullJob('covers');
     }
@@ -268,16 +290,19 @@ export default async function scanRoutes(fastify) {
     }
   });
 
-  fastify.get('/api/scan/status', { preHandler: requireAuth }, async () => {
+  fastify.get('/api/scan/status', { preHandler: requireAuth }, async (req) => {
     const { rows } = await query('SELECT COUNT(*)::int AS count FROM tracks WHERE missing_since IS NULL');
     const indexed = rows[0].count;
     const totalFiles = lastResult ? lastResult.total : null;
+    const progress = !req.user?.is_admin && scanProgress.error
+      ? { ...scanProgress, error: 'Library scan failed' }
+      : scanProgress;
 
     return {
       isScanning: isFullJobActive(),
       lastScanAt,
       lastResult,
-      progress: scanProgress,
+      progress,
       totalFiles,
       indexedTracks: indexed,
       remaining: totalFiles == null ? null : Math.max(totalFiles - indexed, 0),

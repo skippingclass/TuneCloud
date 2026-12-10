@@ -16,6 +16,7 @@ import {
 import { api } from '../api.js';
 import { AlbumCard } from '../components/cards/AlbumCard.jsx';
 import { usePlayer } from '../context/PlayerContext.jsx';
+import { toast } from '../components/layout/Toast.jsx';
 
 export const DEFAULT_ALBUMS_PAGE_SIZE = 48;
 
@@ -39,6 +40,16 @@ export function AlbumsView({ onAlbumClick, onArtistClick }) {
   const { playTrack } = usePlayer();
   const reqIdRef = useRef(0);
   const abortRef = useRef(null);
+  const playAbortRef = useRef(null);
+  const mountedRef = useRef(true);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      playAbortRef.current?.abort();
+    };
+  }, []);
 
   // Load genres list once for filter dropdown
   useEffect(() => {
@@ -118,14 +129,21 @@ export function AlbumsView({ onAlbumClick, onArtistClick }) {
   };
 
   const handlePlayAlbum = async (album) => {
+    playAbortRef.current?.abort();
+    const controller = new AbortController();
+    playAbortRef.current = controller;
     try {
-      const res = await api.album(album.id);
+      const res = await api.album(album.id, { signal: controller.signal });
+      if (!mountedRef.current || controller.signal.aborted) return;
       const rawTracks = res?.tracks || (Array.isArray(res) ? res : []);
       const tracks = rawTracks.filter((t) => t.available !== false);
       if (tracks.length > 0) {
         playTrack(tracks[0], tracks);
       }
-    } catch {}
+    } catch (err) {
+      if (err?.name === 'AbortError' || controller.signal.aborted || !mountedRef.current) return;
+      toast(`Failed to play album: ${err?.message || 'Try again'}`, 'error');
+    }
   };
 
   const resetFilters = () => {

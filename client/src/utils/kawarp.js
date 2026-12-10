@@ -375,6 +375,7 @@ export function createKawarpRenderer(canvas, options = {}) {
   let texCur = createAlbumTexture(gl);
   let texNext = createAlbumTexture(gl);
   let hasInitialTexture = false;
+  let destroyed = false;
 
   const opts = { ...KAWARP_DEFAULTS, ...options };
   const clock = new KawarpClock(opts);
@@ -389,7 +390,7 @@ export function createKawarpRenderer(canvas, options = {}) {
   gl.uniform1f(uniforms.scale, opts.scale);
 
   function uploadBlurredPixels(rgbaBytes, nowMs) {
-    if (gl.isContextLost?.()) return;
+    if (destroyed || gl.isContextLost?.()) return;
     if (hasInitialTexture) {
       const swap = texCur;
       texCur = texNext;
@@ -407,7 +408,7 @@ export function createKawarpRenderer(canvas, options = {}) {
   }
 
   function clearTexture(nowMs) {
-    if (gl.isContextLost?.()) return;
+    if (destroyed || gl.isContextLost?.()) return;
     const blank = new Uint8Array(KAWARP_BLUR_SIZE * KAWARP_BLUR_SIZE * 4);
     for (let i = 0; i < blank.length; i += 4) {
       blank[i] = 16;
@@ -419,7 +420,7 @@ export function createKawarpRenderer(canvas, options = {}) {
   }
 
   function render(dtSeconds, nowMs) {
-    if (gl.isContextLost?.()) return;
+    if (destroyed || gl.isContextLost?.()) return;
     const time = clock.tick(dtSeconds);
     const blend = clock.blendFactor(nowMs);
     gl.viewport(0, 0, canvas.width, canvas.height);
@@ -442,21 +443,25 @@ export function createKawarpRenderer(canvas, options = {}) {
   }
 
   function setIntensityScale(scale) {
-    if (gl.isContextLost?.()) return;
+    if (destroyed || gl.isContextLost?.()) return;
     const clamped = Math.max(0.4, Math.min(1.4, Number.isFinite(scale) ? scale : 1));
     gl.useProgram(program);
     gl.uniform1f(uniforms.brightness, opts.brightness * clamped);
   }
 
-  function destroy() {
+  function destroy({ releaseContext = false } = {}) {
+    if (destroyed) return;
+    destroyed = true;
     if (!gl.isContextLost?.()) {
       gl.deleteTexture(texCur);
       gl.deleteTexture(texNext);
       gl.deleteBuffer(buffer);
       gl.deleteProgram(program);
-      try {
-        gl.getExtension?.('WEBGL_lose_context')?.loseContext?.();
-      } catch {}
+      if (releaseContext) {
+        try {
+          gl.getExtension?.('WEBGL_lose_context')?.loseContext?.();
+        } catch {}
+      }
     }
   }
 
