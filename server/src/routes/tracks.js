@@ -162,6 +162,7 @@ export default async function trackRoutes(fastify) {
               t.last_played_at as global_last_played_at,
               COALESCE(t.track_artist_credit, a.name) as artist, a.name as primary_artist, a.id as artist_id,
               al.title as album, al.id as album_id,
+              al.cover_path as album_cover_path,
               COALESCE(t.cover_path, al.cover_path) as cover_path
        FROM tracks t
        LEFT JOIN artists a ON t.artist_id = a.id
@@ -199,6 +200,7 @@ export default async function trackRoutes(fastify) {
               (t.missing_since IS NULL) AS available,
               COALESCE(t.track_artist_credit, a.name) AS artist, a.id AS artist_id,
               al.title AS album, al.id AS album_id,
+              al.cover_path AS album_cover_path,
               COALESCE(t.cover_path, al.cover_path) AS cover_path
        FROM play_history ph
        JOIN tracks t ON t.id = ph.track_id
@@ -226,6 +228,7 @@ export default async function trackRoutes(fastify) {
               COALESCE(t.play_count, 0)::int as global_play_count,
               t.last_played_at as global_last_played_at,
               COALESCE(t.track_artist_credit, a.name) as artist, a.name as primary_artist, a.id as artist_id, al.title as album,
+              al.cover_path as album_cover_path,
               COALESCE(t.cover_path, al.cover_path) as cover_path
        FROM tracks t
        LEFT JOIN artists a ON t.artist_id = a.id
@@ -389,6 +392,7 @@ export default async function trackRoutes(fastify) {
               al.title as album,
               al.artist_id as album_artist_id,
               al_a.name as album_artist,
+              al.cover_path as album_cover_path,
               COALESCE(t.cover_path, al.cover_path) as cover_path
        FROM tracks t
        LEFT JOIN artists a ON t.artist_id = a.id
@@ -509,6 +513,7 @@ export default async function trackRoutes(fastify) {
               t.last_played_at as global_last_played_at,
               COALESCE(t.track_artist_credit, a.name) as artist, a.name as primary_artist, a.id as artist_id,
               al.title as album, al.id as album_id,
+              al.cover_path as album_cover_path,
               COALESCE(t.cover_path, al.cover_path) as cover_path
        FROM tracks t
        LEFT JOIN artists a ON t.artist_id = a.id
@@ -611,6 +616,7 @@ export default async function trackRoutes(fastify) {
               t.last_played_at as global_last_played_at,
               COALESCE(t.track_artist_credit, a.name) as artist, a.name as primary_artist, a.id as artist_id,
               al.title as album, al.id as album_id,
+              al.cover_path as album_cover_path,
               COALESCE(t.cover_path, al.cover_path) as cover_path
        FROM tracks t
        LEFT JOIN artists a ON t.artist_id = a.id
@@ -675,6 +681,7 @@ export default async function trackRoutes(fastify) {
               (t.missing_since IS NULL) AS available,
               COALESCE(t.play_count, 0)::int as play_count,
               COALESCE(t.track_artist_credit, a.name) as artist, a.name as primary_artist, a.id as artist_id, al.title as album, al.id as album_id,
+              al.cover_path as album_cover_path,
               COALESCE(t.cover_path, al.cover_path) as cover_path
        FROM tracks t
        LEFT JOIN artists a ON t.artist_id = a.id
@@ -814,6 +821,7 @@ export default async function trackRoutes(fastify) {
                 (t.missing_since IS NULL) AS available,
                 COALESCE(t.track_artist_credit, a.name) as artist, a.name as primary_artist, a.id as artist_id,
                 al.title as album, al.id as album_id,
+                al.cover_path as album_cover_path,
                 COALESCE(t.cover_path, al.cover_path) as cover_path,
                 true as is_favorite
          FROM user_starred_tracks st
@@ -958,6 +966,7 @@ export default async function trackRoutes(fastify) {
                 (t.missing_since IS NULL) AS available,
                 COALESCE(t.track_artist_credit, a.name) as artist, a.name as primary_artist, a.id as artist_id,
                 al.title as album, al.id as album_id,
+                al.cover_path as album_cover_path,
                 COALESCE(t.cover_path, al.cover_path) as cover_path,
                 true as is_favorite
          FROM user_starred_tracks st

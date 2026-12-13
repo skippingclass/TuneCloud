@@ -120,6 +120,7 @@ export function LyricsContent({ enabled = true, compact = false, result = null, 
   const themeCtx = useOptionalTheme();
   const lyricsBlur = !compact && (themeCtx ? themeCtx.lyricsBlur : true);
   const lyricsGlow = !compact && (themeCtx ? themeCtx.lyricsGlow : false);
+  const lrcRedWordSync = themeCtx ? themeCtx.lrcRedWordSync : false;
 
   const ownResult = useTrackLyrics(currentTrack, enabled && !result);
   const { loading, data, retry } = result || ownResult;
@@ -179,8 +180,9 @@ export function LyricsContent({ enabled = true, compact = false, result = null, 
 
   const activeLineObj = data?.synced && active >= 0 ? data.lines[active] : null;
   const activeIsInterlude = Boolean(activeLineObj?.isInterlude);
-  // Only enable word-by-word bloom when the lyric source provides REAL word/syllable timestamps (Spicy Lyrics, lrc.red).
-  const activeWordTokens = activeLineObj && !activeIsInterlude && lyricsGlow
+  const wordBloomEnabled = lyricsGlow && (data?.source !== 'lrc.red' || lrcRedWordSync);
+  // Only enable word-by-word bloom when the lyric source provides REAL word/syllable timestamps (respecting lrc.red toggle).
+  const activeWordTokens = activeLineObj && !activeIsInterlude && wordBloomEnabled
     ? (activeLineObj.wordTokens || data.wordLines?.get(activeLineObj.startMs) || null)
     : null;
   const activeBgGroups = !activeIsInterlude && activeLineObj?.background?.length ? activeLineObj.background : null;
@@ -234,8 +236,8 @@ export function LyricsContent({ enabled = true, compact = false, result = null, 
     const bgTrackers = bgLineEls.map((el, bi) => {
       const bg = activeBgGroups[bi];
       if (!bg) return null;
-      const bgEls = lyricsGlow && bg.wordTokens ? Array.from(el.querySelectorAll('.lyrics-bg-word')) : [];
-      const bgWords = lyricsGlow && bg.wordTokens ? bg.wordTokens.filter((t) => t.isWord) : [];
+      const bgEls = wordBloomEnabled && bg.wordTokens ? Array.from(el.querySelectorAll('.lyrics-bg-word')) : [];
+      const bgWords = wordBloomEnabled && bg.wordTokens ? bg.wordTokens.filter((t) => t.isWord) : [];
       const bn = Math.min(bgEls.length, bgWords.length);
       return {
         el,
@@ -344,7 +346,7 @@ export function LyricsContent({ enabled = true, compact = false, result = null, 
       if (rafId) cancelAnimationFrame(rafId);
       resetInlineStyles();
     };
-  }, [activeLineObj, activeIsInterlude, activeWordTokens, activeBgGroups, wordBloomActive, hasActiveBgAnimation, lyricsGlow, isPlaying, audioRef, streamOffsetRef, duration, offsetMs]);
+  }, [activeLineObj, activeIsInterlude, activeWordTokens, activeBgGroups, wordBloomActive, hasActiveBgAnimation, wordBloomEnabled, isPlaying, audioRef, streamOffsetRef, duration, offsetMs]);
 
   // Repaint paused / reduced-motion scrub updates without tearing down RAF or re-measuring spans on every timeupdate.
   useEffect(() => {
@@ -436,7 +438,7 @@ export function LyricsContent({ enabled = true, compact = false, result = null, 
                   {line.background?.length > 0 && (
                     <span className="lyrics-bg-wrap">
                       {line.background.map((bg, bi) => {
-                        const bgBloom = !compact && isActive && lyricsGlow && bg.wordTokens?.length > 0;
+                        const bgBloom = !compact && isActive && wordBloomEnabled && bg.wordTokens?.length > 0;
                         return (
                           <span key={bi} className={`lyrics-bg-line ${bgBloom ? 'has-bloom' : ''}`}>
                             {bgBloom

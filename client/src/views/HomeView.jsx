@@ -315,7 +315,7 @@ function RepeatTile({ item, onOpen, onPlay, onAlbumClick, onArtistClick, onPlayA
           )}
           {(track.album_id != null || track.artist) && <div className="h-px bg-white/[0.06] my-1" />}
           {track.album_id != null && (
-            <button type="button" role="menuitem" className="track-context-action" onClick={(e) => { e.stopPropagation(); trackMenu.close(); onAlbumClick?.({ id: track.album_id, title: track.album, cover_path: track.cover_path }); }}>
+            <button type="button" role="menuitem" className="track-context-action" onClick={(e) => { e.stopPropagation(); trackMenu.close(); onAlbumClick?.({ id: track.album_id, title: track.album, cover_path: track.album_cover_path || track.cover_path }); }}>
               <Disc size={15} /><span>Go to Album</span>
             </button>
           )}

@@ -29,6 +29,7 @@ export function AlbumDetailView({
   onGoToAlbum,
   onEditTags,
   onAddToPlaylist,
+  onTitleResolved,
 }) {
   const [tracks, setTracks] = useState([]);
   const selection = useTrackSelection(tracks, onAddToPlaylist);
@@ -55,7 +56,7 @@ export function AlbumDetailView({
     title: tracks[0]?.album || album?.title || 'Album',
     artist: albumArtist,
     artist_id: albumArtistId,
-    cover_path: tracks[0]?.cover_path || album?.cover_path,
+    cover_path: tracks[0]?.album_cover_path || album?.cover_path || tracks[0]?.cover_path,
     year: tracks[0]?.year ?? album?.year,
     genre: tracks[0]?.genre || album?.genre,
   };
@@ -94,7 +95,9 @@ export function AlbumDetailView({
       .album(album.id, { signal: controller.signal })
       .then((data) => {
         if (!mountedRef.current || controller.signal.aborted) return;
-        setTracks(Array.isArray(data) ? data : (data?.tracks || []));
+        const loaded = Array.isArray(data) ? data : (data?.tracks || []);
+        setTracks(loaded);
+        if (loaded[0]?.album) onTitleResolved?.(loaded[0].album);
       })
       .catch((err) => {
         if (err?.name === 'AbortError' || controller.signal.aborted || !mountedRef.current) return;

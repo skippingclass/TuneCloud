@@ -274,7 +274,7 @@ function SearchSongRow({
                     id: track.album_id,
                     title: track.album,
                     artist: track.artist,
-                    cover_path: track.cover_path,
+                    cover_path: track.album_cover_path || track.cover_path,
                   });
                 }}
                 className="w-full flex items-center gap-2.5 px-3.5 py-2 text-xs font-medium text-surface-200 hover:bg-white/[0.08] hover:text-white"

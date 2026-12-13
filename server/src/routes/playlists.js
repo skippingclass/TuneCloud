@@ -89,6 +89,7 @@ export default async function playlistRoutes(fastify) {
               a.id AS artist_id,
               al.title AS album,
               al.id AS album_id,
+              al.cover_path AS album_cover_path,
               COALESCE(t.cover_path, al.cover_path) AS cover_path,
               EXISTS(SELECT 1 FROM user_starred_tracks ust WHERE ust.track_id = t.id AND ust.user_id = $1) AS is_starred
        FROM playlist_tracks pt

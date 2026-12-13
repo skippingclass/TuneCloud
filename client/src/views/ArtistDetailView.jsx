@@ -43,6 +43,7 @@ export function ArtistDetailView({
   onGoToArtist,
   onEditTags,
   onAddToPlaylist,
+  onTitleResolved,
 }) {
   const [resolvedArtist, setResolvedArtist] = useState(artist);
   const [albums, setAlbums] = useState([]);
@@ -96,6 +97,7 @@ export function ArtistDetailView({
       if (controller.signal.aborted) return;
       if (!res?.artist) throw new Error('Artist not found');
       setResolvedArtist(res.artist);
+      if (res.artist?.name) onTitleResolved?.(res.artist.name);
       setAlbums(res.albums || []);
       setTracks(res.tracks || []);
       loadPortrait(res.artist.name);
@@ -164,7 +166,7 @@ export function ArtistDetailView({
             id: t.album_id || `loose-${titleKey}`,
             title: titleKey,
             album_id: t.album_id,
-            cover_path: t.cover_path,
+            cover_path: t.album_cover_path || t.cover_path,
             year: t.year,
             genre: t.genre,
             artist: t.primary_artist || t.artist,
@@ -184,7 +186,7 @@ export function ArtistDetailView({
         g.track_count = g.tracks.length;
       }
       if (!g.cover_path && g.tracks.length > 0) {
-        g.cover_path = g.tracks[0].cover_path;
+        g.cover_path = g.tracks[0].album_cover_path || g.tracks[0].cover_path;
       }
     }
 

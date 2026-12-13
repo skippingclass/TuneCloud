@@ -220,8 +220,33 @@ export function parseLocation(pathname, search) {
   return { view: 'home', param: null };
 }
 
+function mergeHistoryParam(parsed, historyState) {
+  if (!historyState || historyState.view !== parsed.view || !historyState.param) {
+    return parsed.param;
+  }
+  const sp = historyState.param;
+  const pp = parsed.param;
+  if ((parsed.view === 'album' || parsed.view === 'playlist') && sp && typeof sp === 'object' && pp && sp.id === pp.id) {
+    return { ...sp, ...pp };
+  }
+  if (
+    parsed.view === 'artist' &&
+    sp &&
+    typeof sp === 'object' &&
+    pp &&
+    ((pp.id != null && sp.id === pp.id) || (pp.id == null && pp.name && sp.name === pp.name))
+  ) {
+    return { ...sp, ...pp };
+  }
+  return parsed.param;
+}
+
 function MainLayout({ user, onLogout, onSelfPasswordChanged }) {
-  const [route, setRoute] = useState(() => parseLocation());
+  const [route, setRoute] = useState(() => {
+    const parsed = parseLocation();
+    const state = typeof window !== 'undefined' ? window.history?.state : null;
+    return { view: parsed.view, param: mergeHistoryParam(parsed, state) };
+  });
   const [historyDepth, setHistoryDepth] = useState(() => (typeof window !== 'undefined' && window.history ? window.history.state?.idx ?? 0 : 0));
 
   const maxHistoryDepth = useRef(historyDepth);
@@ -229,6 +254,7 @@ function MainLayout({ user, onLogout, onSelfPasswordChanged }) {
   const [selectedAlbum, setSelectedAlbum] = useState(() => (route.view === 'album' ? route.param : null));
   const [selectedArtist, setSelectedArtist] = useState(() => (route.view === 'artist' ? route.param : null));
   const [selectedPlaylist, setSelectedPlaylist] = useState(() => (route.view === 'playlist' ? route.param : null));
+  const [resolvedHeaderTitle, setResolvedHeaderTitle] = useState(null);
   const [browsePath, setBrowsePath] = useState(() => (route.view === 'browse' ? route.param || '' : ''));
   const [searchQuery, setSearchQuery] = useState(() => (route.view === 'search' ? route.param || '' : ''));
   const [quickSearchQuery, setQuickSearchQuery] = useState('');
@@ -286,15 +312,17 @@ function MainLayout({ user, onLogout, onSelfPasswordChanged }) {
     if (typeof window === 'undefined') return;
     const handlePopState = (e) => {
       const parsed = parseLocation();
-      const currentDepth = e?.state?.idx ?? (window.history?.state?.idx ?? 0);
+      const historyState = e?.state ?? window.history?.state;
+      const mergedParam = mergeHistoryParam(parsed, historyState);
+      const currentDepth = historyState?.idx ?? 0;
       setHistoryDepth(currentDepth);
-      setRoute(parsed);
+      setRoute({ view: parsed.view, param: mergedParam });
 
-      if (parsed.view === 'album') setSelectedAlbum(parsed.param);
-      else if (parsed.view === 'artist') setSelectedArtist(parsed.param);
-      else if (parsed.view === 'playlist') setSelectedPlaylist(parsed.param);
-      else if (parsed.view === 'browse') setBrowsePath(parsed.param || '');
-      else if (parsed.view === 'search') setSearchQuery(parsed.param || '');
+      if (parsed.view === 'album') setSelectedAlbum(mergedParam);
+      else if (parsed.view === 'artist') setSelectedArtist(mergedParam);
+      else if (parsed.view === 'playlist') setSelectedPlaylist(mergedParam);
+      else if (parsed.view === 'browse') setBrowsePath(mergedParam || '');
+      else if (parsed.view === 'search') setSearchQuery(mergedParam || '');
     };
 
     window.addEventListener('popstate', handlePopState);
@@ -326,15 +354,27 @@ function MainLayout({ user, onLogout, onSelfPasswordChanged }) {
   const activeArtist = route.view === 'artist' ? (selectedArtist || route.param) : selectedArtist;
   const activePlaylist = route.view === 'playlist' ? (selectedPlaylist || route.param) : selectedPlaylist;
 
+  const currentUrlKey = buildUrl(route.view, route.param);
+  const handleTitleResolved = useCallback((title) => {
+    if (!title) return;
+    setResolvedHeaderTitle((prev) =>
+      prev && prev.url === currentUrlKey && prev.title === title
+        ? prev
+        : { url: currentUrlKey, title }
+    );
+  }, [currentUrlKey]);
+
+  const resolvedTitle = resolvedHeaderTitle?.url === currentUrlKey ? resolvedHeaderTitle.title : null;
+
   const viewTitles = {
     home: 'Your library',
     albums: 'Albums',
-    album: activeAlbum?.title || 'Album',
+    album: resolvedTitle || activeAlbum?.title || 'Album',
     artists: 'Artists',
-    artist: activeArtist?.name || 'Artist',
+    artist: resolvedTitle || activeArtist?.name || 'Artist',
     tracks: 'Tracks Library',
     playlists: 'Playlists',
-    playlist: activePlaylist?.name || 'Playlist',
+    playlist: resolvedTitle || activePlaylist?.name || 'Playlist',
     history: 'Listening history',
     favorites: 'Favorites',
     browse: 'Folder Browser',
@@ -405,6 +445,7 @@ function MainLayout({ user, onLogout, onSelfPasswordChanged }) {
                 onGoToArtist={handleArtistClick}
                 onEditTags={(t) => setEditingTrack(t)}
                 onAddToPlaylist={(t) => setAddToPlaylistTrack(t)}
+                onTitleResolved={handleTitleResolved}
               />
             )}
             {route.view === 'artists' && (
@@ -423,6 +464,7 @@ function MainLayout({ user, onLogout, onSelfPasswordChanged }) {
                 onGoToArtist={handleArtistClick}
                 onEditTags={(t) => setEditingTrack(t)}
                 onAddToPlaylist={(t) => setAddToPlaylistTrack(t)}
+                onTitleResolved={handleTitleResolved}
               />
             )}
             {route.view === 'tracks' && (
@@ -452,6 +494,7 @@ function MainLayout({ user, onLogout, onSelfPasswordChanged }) {
                 onGoToArtist={handleArtistClick}
                 onEditTags={(t) => setEditingTrack(t)}
                 onAddToPlaylist={(t) => setAddToPlaylistTrack(t)}
+                onTitleResolved={handleTitleResolved}
               />
             )}
             {route.view === 'history' && (

@@ -83,6 +83,7 @@ export function PlaylistDetailView({
   onGoToArtist,
   onEditTags,
   onAddToPlaylist,
+  onTitleResolved,
 }) {
   const [data, setData] = useState(null);
   const [loading, setLoading] = useState(true);
@@ -115,6 +116,7 @@ export function PlaylistDetailView({
       const res = await api.playlist(playlist.id, { signal: controller.signal });
       if (mountedRef.current && !controller.signal.aborted && version === loadVersion.current) {
         setData(res);
+        if (res?.name) onTitleResolved?.(res.name);
       }
     } catch (err) {
       if (err?.name === 'AbortError' || controller.signal.aborted || !mountedRef.current) return;
@@ -490,6 +492,7 @@ export function PlaylistDetailView({
               comment: updated.comment,
               is_public: updated.is_public,
             } : prev));
+            if (updated?.name) onTitleResolved?.(updated.name);
           }}
         />
       )}

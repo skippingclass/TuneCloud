@@ -36,6 +36,8 @@ export function SettingsView({ user, onScanComplete }) {
     setLyricsBlur,
     lyricsGlow,
     setLyricsGlow,
+    lrcRedWordSync,
+    setLrcRedWordSync,
     resetAppearance,
   } = useTheme();
   const { scanning, progress, connectionLost, startScan } = useLibraryScan(onScanComplete, { enabled: Boolean(user?.is_admin) });
@@ -51,7 +53,8 @@ export function SettingsView({ user, onScanComplete }) {
     bgSpeed !== APPEARANCE_DEFAULTS.bgSpeed ||
     bgIntensity !== APPEARANCE_DEFAULTS.bgIntensity ||
     lyricsBlur !== APPEARANCE_DEFAULTS.lyricsBlur ||
-    lyricsGlow !== APPEARANCE_DEFAULTS.lyricsGlow;
+    lyricsGlow !== APPEARANCE_DEFAULTS.lyricsGlow ||
+    lrcRedWordSync !== APPEARANCE_DEFAULTS.lrcRedWordSync;
 
   return <div className="settings-page animate-fade-in">
     <header className="settings-page-heading"><h1>Settings</h1><p>Playback, appearance and your music library.</p></header>
@@ -178,13 +181,26 @@ export function SettingsView({ user, onScanComplete }) {
             <label className="settings-option">
               <span>
                 <span className="settings-option-title">Word-by-word bloom</span>
-                <span className="settings-option-description">Smooth syllable &amp; word sweep on tracks with word-timed lyrics (Spicy Lyrics, lrc.red).</span>
+                <span className="settings-option-description">Smooth syllable &amp; word sweep on tracks with word-timed lyrics.</span>
               </span>
               <span className="settings-switch">
                 <input type="checkbox" checked={lyricsGlow} onChange={e => setLyricsGlow(e.target.checked)} />
                 <span />
               </span>
             </label>
+
+            {lyricsGlow && (
+              <label className="settings-option">
+                <span>
+                  <span className="settings-option-title">Word-by-word for lrc.red</span>
+                  <span className="settings-option-description">Enable AI-synced word-by-word timing for lrc.red lyrics instead of line-by-line sync.</span>
+                </span>
+                <span className="settings-switch">
+                  <input type="checkbox" checked={lrcRedWordSync} onChange={e => setLrcRedWordSync(e.target.checked)} />
+                  <span />
+                </span>
+              </label>
+            )}
 
             <label className="settings-option">
               <span>

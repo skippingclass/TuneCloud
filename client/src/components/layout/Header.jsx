@@ -288,7 +288,7 @@ export function Header({
 
         {currentViewTitle && (
           <div className="hidden sm:flex items-center gap-2 pl-3 border-l border-white/[0.08]">
-            <h2 className="text-sm font-semibold text-surface-200 capitalize">
+            <h2 className="text-sm font-semibold text-surface-200">
               {currentViewTitle}
             </h2>
           </div>

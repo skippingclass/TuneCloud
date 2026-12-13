@@ -44,7 +44,7 @@ export function PlaybackIdentity({ onGoToArtist, onGoToAlbum, onNavigate, showFa
     </div>
     <div className="np-artist"><ArtistLinks artist={track.artist} primaryArtistId={track.artist_id} primaryArtistName={track.primary_artist} albumArtistName={track.album_artist || track.album_artist_credit} artists={track.metadata?.artists || track.artists}
       onGoToArtist={onGoToArtist} onBeforeNavigate={onNavigate} /></div>
-    {track.album && <button className="np-album" onClick={() => { onGoToAlbum?.({ id: track.album_id, title: track.album, artist: track.artist, cover_path: track.cover_path }); onNavigate?.(); }}>{track.album}</button>}
+    {track.album && <button className="np-album" onClick={() => { onGoToAlbum?.({ id: track.album_id, title: track.album, artist: track.artist, cover_path: track.album_cover_path || track.cover_path }); onNavigate?.(); }}>{track.album}</button>}
     {qualityBadge && <span className="np-quality-badge" title="On-the-fly transcoding active">{qualityBadge}</span>}
   </div>;
 }

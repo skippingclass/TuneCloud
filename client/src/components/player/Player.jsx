@@ -48,7 +48,7 @@ export function Player({ onGoToAlbum, onGoToArtist, onAddToPlaylist }) {
   const title = track.title || track.fileName || track.file_name;
   const starred = isTrackStarred(track.id);
   const canOpenAlbum = track.album_id != null;
-  const goAlbum = () => onGoToAlbum?.({ id: track.album_id, title: track.album, artist: track.artist, cover_path: track.cover_path });
+  const goAlbum = () => onGoToAlbum?.({ id: track.album_id, title: track.album, artist: track.artist, cover_path: track.album_cover_path || track.cover_path });
   const progress = duration > 0 ? Math.min(100, currentTime / duration * 100) : 0;
   return <>
     <div className="mobile-mini-player">

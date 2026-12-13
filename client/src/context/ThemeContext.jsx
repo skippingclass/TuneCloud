@@ -19,6 +19,7 @@ export const APPEARANCE_DEFAULTS = {
   bgIntensity: 90,
   lyricsBlur: true,
   lyricsGlow: true,
+  lrcRedWordSync: false,
 };
 
 const THEME_KEY = 'tunecloud-theme';
@@ -29,6 +30,7 @@ const BG_SPEED_KEY = 'tunecloud-bg-speed';
 const BG_INTENSITY_KEY = 'tunecloud-bg-intensity';
 const LYRICS_BLUR_KEY = 'tunecloud-lyrics-blur';
 const LYRICS_GLOW_KEY = 'tunecloud-lyrics-glow';
+const LRC_RED_WORD_SYNC_KEY = 'tunecloud-lrcred-word-sync';
 const DEFAULT_THEME = 'oled';
 const ThemeContext = createContext(null);
 
@@ -85,6 +87,9 @@ export function ThemeProvider({ children }) {
   const [lyricsGlow, setLyricsGlow] = useState(() =>
     readBoolPref(LYRICS_GLOW_KEY, APPEARANCE_DEFAULTS.lyricsGlow)
   );
+  const [lrcRedWordSync, setLrcRedWordSync] = useState(() =>
+    readBoolPref(LRC_RED_WORD_SYNC_KEY, APPEARANCE_DEFAULTS.lrcRedWordSync)
+  );
 
   const setCoverRadius = useCallback((val) => {
     const n = Number(val);
@@ -112,6 +117,7 @@ export function ThemeProvider({ children }) {
     setBgIntensityRaw(APPEARANCE_DEFAULTS.bgIntensity);
     setLyricsBlur(APPEARANCE_DEFAULTS.lyricsBlur);
     setLyricsGlow(APPEARANCE_DEFAULTS.lyricsGlow);
+    setLrcRedWordSync(APPEARANCE_DEFAULTS.lrcRedWordSync);
   }, []);
 
   useEffect(() => {
@@ -172,6 +178,12 @@ export function ThemeProvider({ children }) {
     } catch {}
   }, [lyricsGlow]);
 
+  useEffect(() => {
+    try {
+      localStorage.setItem(LRC_RED_WORD_SYNC_KEY, String(lrcRedWordSync));
+    } catch {}
+  }, [lrcRedWordSync]);
+
   return (
     <ThemeContext.Provider
       value={{
@@ -192,6 +204,8 @@ export function ThemeProvider({ children }) {
         setLyricsBlur,
         lyricsGlow,
         setLyricsGlow,
+        lrcRedWordSync,
+        setLrcRedWordSync,
         resetAppearance,
       }}
     >

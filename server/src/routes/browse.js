@@ -59,6 +59,7 @@ export default async function browseRoutes(fastify) {
                 (t.missing_since IS NULL) AS available,
                 COALESCE(t.track_artist_credit, a.name) as artist, a.id as artist_id,
                 al.title as album, al.id as album_id,
+                al.cover_path as album_cover_path,
                 COALESCE(t.cover_path, al.cover_path) as cover_path
          FROM tracks t
          LEFT JOIN artists a ON t.artist_id = a.id
