@@ -215,8 +215,9 @@ readline.createInterface({ input: process.stdin }).on('line', line => {
 test('close kills a live worker, rejects pending work, and is idempotent', async t => {
   const { client, dir } = await fixture(t, `
 fs.writeFileSync(path.join(path.dirname(process.argv[1]), 'pid'), String(process.pid));
+send({ ready: true, protocol: 1 });
 process.on('SIGTERM', () => {});
-setInterval(() => {}, 1000);`);
+setInterval(() => {}, 1000);`, { ready: false });
   const pending = client.listAudioFiles('/music');
   const rejected = assert.rejects(pending, { code: 'SCANNER_CLOSED' });
   const deadline = Date.now() + 3000;

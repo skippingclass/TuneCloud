@@ -11,7 +11,7 @@ const time = sec => `${Math.floor(Math.max(0, sec || 0) / 60)}:${String(Math.flo
 
 export function Player({ onGoToAlbum, onGoToArtist, onAddToPlaylist }) {
   const { currentTrack: track, audioRef, streamOffsetRef, setIsNowPlayingOpen, isPlaying, currentTime, duration, volume, muted, repeat, shuffle,
-    isLyricsOpen, setIsLyricsOpen, playerView, setPlayerView, isNowPlayingOpen, isQueueOpen, setIsQueueOpen, togglePlay, seek, next, prev, setVolume,
+    isLyricsOpen, setIsLyricsOpen, playerView, setPlayerView, requestFullPlayerFullscreen, clearFullPlayerFullscreen, isNowPlayingOpen, isQueueOpen, setIsQueueOpen, togglePlay, seek, next, prev, setVolume,
     toggleMute, toggleRepeat, toggleShuffle, clearQueue, hasNext, hasPrev } = usePlayer();
   const { isTrackStarred, toggleFavoriteTrack } = useFavorites();
   const [volumeNode, setVolumeNode] = useState(null);
@@ -44,7 +44,13 @@ export function Player({ onGoToAlbum, onGoToArtist, onAddToPlaylist }) {
   if (!track) return null;
   const openNowPlaying = () => { setIsQueueOpen(false); setIsNowPlayingOpen(value => !value); };
   const openQueue = () => { setIsNowPlayingOpen(false); setIsQueueOpen(value => !value); };
-  const openFullPlayer = view => { setPlayerView(view); setIsQueueOpen(false); setIsLyricsOpen(true); };
+  const openFullPlayer = (view, { fullscreen = false } = {}) => {
+    setPlayerView(view);
+    setIsQueueOpen(false);
+    if (fullscreen) requestFullPlayerFullscreen();
+    else clearFullPlayerFullscreen();
+    setIsLyricsOpen(true);
+  };
   const title = track.title || track.fileName || track.file_name;
   const starred = isTrackStarred(track.id);
   const canOpenAlbum = track.album_id != null;
@@ -98,7 +104,7 @@ export function Player({ onGoToAlbum, onGoToArtist, onAddToPlaylist }) {
           <RangeControl label="Volume" value={muted ? 0 : volume} onChange={setVolume} valueText={`${Math.round((muted ? 0 : volume) * 100)}%`} />
         </div>
         <button className={`player-icon playback-now-playing ${isNowPlayingOpen ? 'is-active' : ''}`} onClick={openNowPlaying} aria-label="Now playing" aria-expanded={isNowPlayingOpen} title="Now playing"><PanelRightOpen size={17} /></button>
-        <button className="player-icon playback-expand" onClick={() => openFullPlayer('artwork')} aria-label="Full player" title="Full player"><Maximize2 size={16} /></button>
+        <button className="player-icon playback-expand" onClick={() => openFullPlayer('lyrics', { fullscreen: true })} aria-label="Fullscreen lyrics" title="Fullscreen lyrics"><Maximize2 size={16} /></button>
         <span className="playback-divider" />
         <button className="player-icon playback-close" onClick={clearQueue} aria-label="Close player" title="Close player"><X size={16} /></button>
       </div>

@@ -179,7 +179,7 @@ export function LyricsContent({ enabled = true, compact = false, result = null, 
   }, []);
 
   const activeLineObj = data?.synced && active >= 0 ? data.lines[active] : null;
-  const activeIsInterlude = Boolean(activeLineObj?.isInterlude);
+  const activeIsInterlude = Boolean(!compact && activeLineObj?.isInterlude);
   const wordBloomEnabled = lyricsGlow && (data?.source !== 'lrc.red' || lrcRedWordSync);
   // Only enable word-by-word bloom when the lyric source provides REAL word/syllable timestamps (respecting lrc.red toggle).
   const activeWordTokens = activeLineObj && !activeIsInterlude && wordBloomEnabled
@@ -379,6 +379,7 @@ export function LyricsContent({ enabled = true, compact = false, result = null, 
               const isActive = index === active;
               const dist = active >= 0 ? Math.min(Math.abs(index - active), 5) : 0;
               if (line.isInterlude) {
+                if (compact) return null;
                 return (
                   <div
                     key={index}

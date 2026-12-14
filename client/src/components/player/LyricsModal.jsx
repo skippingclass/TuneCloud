@@ -17,7 +17,7 @@ const CHROME_IDLE_MS = 2200;
 
 // A single full-player surface for artwork and lyrics, on both screen sizes.
 export function LyricsModal({ onGoToAlbum, onGoToArtist }) {
-  const { currentTrack, isPlaying, isLyricsOpen, setIsLyricsOpen, playerView, setPlayerView, volume, muted, toggleMute, setVolume, setIsNowPlayingOpen } = usePlayer();
+  const { currentTrack, isPlaying, isLyricsOpen, setIsLyricsOpen, playerView, setPlayerView, fullscreenRequestId, pendingFullscreenRef, volume, muted, toggleMute, setVolume, setIsNowPlayingOpen } = usePlayer();
   const lyrics = useTrackLyrics(currentTrack, isLyricsOpen && playerView === 'lyrics');
   const { isTrackStarred, toggleFavoriteTrack } = useFavorites();
   const coverUrl = currentTrack?.cover_path ? api.coverUrl(currentTrack.cover_path) : null;
@@ -131,6 +131,14 @@ export function LyricsModal({ onGoToAlbum, onGoToArtist }) {
     if (document.fullscreenElement) document.exitFullscreen?.().catch(() => {});
     else dialog.current?.requestFullscreen?.().catch(() => {});
   };
+  useLayoutEffect(() => {
+    if (!isLyricsOpen || !currentTrack || !pendingFullscreenRef?.current) return;
+    pendingFullscreenRef.current = false;
+    const node = dialog.current;
+    if (node && document.fullscreenElement !== node) {
+      node.requestFullscreen?.().catch(() => {});
+    }
+  }, [isLyricsOpen, currentTrack, fullscreenRequestId, pendingFullscreenRef]);
   const navigate = () => { close(); setIsNowPlayingOpen(false); };
   useEffect(() => {
     if (!isLyricsOpen) return;

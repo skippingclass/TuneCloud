@@ -159,3 +159,62 @@ test('Now playing previews the actual next queue entry, including repeats, shuff
     assert.equal(view.player().isNowPlayingOpen, false);
   } finally { await view.unmount(); }
 });
+
+test('bottom bar fullscreen button opens lyrics directly in native fullscreen while lyrics button stays windowed', async () => {
+  const view = await harness(1440, 7105);
+  const originalRequestFullscreen = Object.getOwnPropertyDescriptor(Object.getPrototypeOf(view.container), 'requestFullscreen');
+  let fullscreenRequests = 0;
+  document.fullscreenElement = null;
+  Object.getPrototypeOf(view.container).requestFullscreen = async function () {
+    fullscreenRequests++;
+    document.fullscreenElement = this;
+    document.dispatchEvent({ type: 'fullscreenchange' });
+  };
+  document.exitFullscreen = async () => {
+    document.fullscreenElement = null;
+    document.dispatchEvent({ type: 'fullscreenchange' });
+  };
+  try {
+    // Lyrics button opens lyrics view windowed (no native fullscreen)
+    await click(named(view.container, 'Lyrics'));
+    await flushAsync();
+    assert.equal(view.player().isLyricsOpen, true);
+    assert.equal(view.player().playerView, 'lyrics');
+    assert.equal(fullscreenRequests, 0);
+    assert.equal(document.fullscreenElement, null);
+
+    // Clicking Lyrics again closes it
+    await click(named(view.container, 'Lyrics'));
+    assert.equal(view.player().isLyricsOpen, false);
+
+    // Fullscreen button opens lyrics view directly in native fullscreen
+    await click(named(view.container, 'Fullscreen lyrics'));
+    await flushAsync();
+    const full = byClass(view.container, 'full-player');
+    assert.ok(full);
+    assert.equal(view.player().isLyricsOpen, true);
+    assert.equal(view.player().playerView, 'lyrics');
+    assert.ok(full.className.includes('show-lyrics'));
+    assert.equal(fullscreenRequests, 1);
+    assert.equal(document.fullscreenElement, full);
+
+    // Closing exits fullscreen; reopening via Lyrics button stays windowed
+    await click(named(full, 'Close player view'));
+    assert.equal(view.player().isLyricsOpen, false);
+    assert.equal(document.fullscreenElement, null);
+
+    await click(named(view.container, 'Lyrics'));
+    await flushAsync();
+    assert.equal(view.player().isLyricsOpen, true);
+    assert.equal(view.player().playerView, 'lyrics');
+    assert.equal(fullscreenRequests, 1);
+    assert.equal(document.fullscreenElement, null);
+  } finally {
+    if (originalRequestFullscreen) {
+      Object.defineProperty(Object.getPrototypeOf(view.container), 'requestFullscreen', originalRequestFullscreen);
+    } else {
+      delete Object.getPrototypeOf(view.container).requestFullscreen;
+    }
+    await view.unmount();
+  }
+});

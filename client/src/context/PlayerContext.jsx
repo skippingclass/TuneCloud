@@ -55,6 +55,8 @@ export function PlayerProvider({ children, userId = 'local' }) {
   const [isNowPlayingOpen, setIsNowPlayingOpen] = useState(false);
   const [isLyricsOpen, setIsLyricsOpen] = useState(false);
   const [playerView, setPlayerView] = useState('lyrics');
+  const [fullscreenRequestId, setFullscreenRequestId] = useState(0);
+  const pendingFullscreenRef = useRef(false);
   const [isQueueOpen, setIsQueueOpen] = useState(false);
   const [volume, setVolumeState] = useState(() => {
     try {
@@ -672,6 +674,7 @@ export function PlayerProvider({ children, userId = 'local' }) {
     setStandbyTrackId(null);
     setOrder([]);
     setSleepUntil(null);
+    pendingFullscreenRef.current = false;
     setIsNowPlayingOpen(false);
     setIsLyricsOpen(false);
     playRequestIdRef.current += 1;
@@ -1447,6 +1450,15 @@ export function PlayerProvider({ children, userId = 'local' }) {
   const deck0Src = activeDeck === 0 ? activeDeckSrc : standbyDeckSrc;
   const deck1Src = activeDeck === 1 ? activeDeckSrc : standbyDeckSrc;
 
+  const requestFullPlayerFullscreen = useCallback(() => {
+    pendingFullscreenRef.current = true;
+    setFullscreenRequestId((id) => id + 1);
+  }, []);
+
+  const clearFullPlayerFullscreen = useCallback(() => {
+    pendingFullscreenRef.current = false;
+  }, []);
+
   return (
     <PlayerContext.Provider
       value={{
@@ -1471,6 +1483,10 @@ export function PlayerProvider({ children, userId = 'local' }) {
         setIsLyricsOpen,
         playerView,
         setPlayerView,
+        fullscreenRequestId,
+        pendingFullscreenRef,
+        requestFullPlayerFullscreen,
+        clearFullPlayerFullscreen,
         isQueueOpen,
         setIsQueueOpen,
         playTrack,
