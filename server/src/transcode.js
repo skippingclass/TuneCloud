@@ -263,7 +263,7 @@ export function normalizeTargetBitrate(rawBitrate, profile) {
     return profile ? profile.defaultBitrate : 0;
   }
   const n = Number(rawBitrate);
-  if (!Number.isFinite(n) || n <= 0) return 0;
+  if (!Number.isFinite(n) || n <= 0) return profile ? profile.defaultBitrate : 0;
   const min = profile ? profile.minBitrate : 64;
   const max = profile ? profile.maxBitrate : 320;
   const clamped = Math.max(min, Math.min(max, Math.round(n)));
@@ -305,7 +305,13 @@ export function sourceBitrateKbps(rawBitrate) {
 export function resolveTranscodePlan(track, rawParams = {}, { isSubsonic = false } = {}) {
   const rawFormat = rawParams.format != null ? String(rawParams.format).trim().toLowerCase() : '';
   const rawBitrate = rawParams.maxBitRate ?? rawParams.bitrate;
-  const hasBitrateParam = rawBitrate !== undefined && rawBitrate !== null && String(rawBitrate).trim() !== '' && Number(rawBitrate) > 0;
+  const parsedBitrate = Number(rawBitrate);
+  const hasBitrateParam =
+    rawBitrate !== undefined &&
+    rawBitrate !== null &&
+    String(rawBitrate).trim() !== '' &&
+    Number.isFinite(parsedBitrate) &&
+    parsedBitrate > 0;
   const timeOffset = normalizeTimeOffset(rawParams.timeOffset ?? rawParams.t, Number(track?.duration || 0));
   const estimateContentLength = rawParams.estimateContentLength === true || String(rawParams.estimateContentLength || '').toLowerCase() === 'true';
 
@@ -408,6 +414,35 @@ export function buildCacheKey(track, filePath, stat, plan) {
 
 export function cachePathFor(cacheKey, profile) {
   return path.join(state.cacheDir, `${cacheKey}.${profile.ext}`);
+}
+
+export async function openTranscodeCache(cacheKey, profile) {
+  if (!state.cacheWritable || state.cacheMaxBytes <= 0) return null;
+  const filePath = cachePathFor(cacheKey, profile);
+  let handle = null;
+  try {
+    const lst = await fs.promises.lstat(filePath);
+    if (lst.isSymbolicLink() || !lst.isFile() || lst.size === 0) return null;
+    const [realDir, realFile] = await Promise.all([
+      fs.promises.realpath(state.cacheDir),
+      fs.promises.realpath(filePath),
+    ]);
+    if (!isWithinRoot(realDir, realFile)) return null;
+    const flags = fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW || 0);
+    handle = await fs.promises.open(realFile, flags);
+    const st = await handle.stat();
+    if (!st.isFile() || st.size === 0) {
+      await handle.close().catch(() => {});
+      return null;
+    }
+    // Touch mtime/atime so LRU eviction keeps recently played tracks.
+    const now = new Date();
+    await handle.utimes(now, now).catch(() => {});
+    return { path: realFile, stat: st, handle };
+  } catch {
+    if (handle) await handle.close().catch(() => {});
+    return null;
+  }
 }
 
 export async function lookupTranscodeCache(cacheKey, profile) {

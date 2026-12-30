@@ -291,18 +291,61 @@ test('OpenSubsonic sync, artwork, edition identity and complete tag metadata', {
       assert.equal(albXml.statusCode, 200);
       assert.ok(albXml.body.includes('<discTitles><discTitle disc="1" title="REST IN BASS"/><discTitle disc="2" title="ENCORE"/></discTitles>'));
 
-      // Cached synced lyrics in track_lyrics reach OpenSubsonic getLyricsBySongId.
+      // BUG-07: OpenSubsonic ignores stale metadata_key cache, serves valid key, and honors user_lyrics_settings.
+      const { loadTrackMetaForLyrics } = await import('../src/lyrics-cache.js');
+      const { saveUserLyricsSources, DEFAULT_LYRICS_SOURCES } = await import('../src/lyrics-settings.js');
+
+      // Track with no embedded lyrics so stale/disabled cache returns empty lyricsList, not embedded fallback.
+      const cleanTrack = await make('LyricsCache/clean', { title: 'Cache Check Song', artist: 'Cache Artist', album: 'Cache Album' });
       await query(
         `INSERT INTO track_lyrics (track_id, synced, type, lyrics, source, metadata_key)
-         VALUES ($1, true, 'synced', $2, 'lrclib', 'test-key')
-         ON CONFLICT (track_id) DO UPDATE SET synced = true, lyrics = EXCLUDED.lyrics`,
-        [d1.id, '[00:01.50] First line\n[00:05.00] Second line']
+         VALUES ($1, true, 'synced', $2, 'lrclib', 'stale-metadata-key')
+         ON CONFLICT (track_id) DO UPDATE SET synced = true, lyrics = EXCLUDED.lyrics, source = EXCLUDED.source, metadata_key = EXCLUDED.metadata_key`,
+        [cleanTrack.id, '[00:01.00] STALE']
+      );
+      const staleById = (await sub('getLyricsBySongId', { id: String(cleanTrack.id) })).lyricsList.structuredLyrics;
+      assert.equal(staleById.length, 0, 'Stale metadata_key cache must not be returned by getLyricsBySongId');
+      const staleLegacy = (await sub('getLyrics', { artist: 'Cache Artist', title: 'Cache Check Song' })).lyrics;
+      assert.equal(staleLegacy.value, '', 'Stale metadata_key cache must not be returned by getLyrics');
+
+      // Even on a track with embedded plain lyrics (d1), stale synced cache must NOT override embedded lyrics.
+      await query(
+        `INSERT INTO track_lyrics (track_id, synced, type, lyrics, source, metadata_key)
+         VALUES ($1, true, 'synced', $2, 'lrclib', 'stale-metadata-key')
+         ON CONFLICT (track_id) DO UPDATE SET synced = true, lyrics = EXCLUDED.lyrics, source = EXCLUDED.source, metadata_key = EXCLUDED.metadata_key`,
+        [d1.id, '[00:01.00] STALE']
+      );
+      const d1Stale = (await sub('getLyricsBySongId', { id: String(d1.id) })).lyricsList.structuredLyrics;
+      assert.ok(d1Stale.every((entry) => entry.line.every((l) => !String(l.value).includes('STALE'))), 'Stale cache must not leak');
+
+      // Update metadata_key to current track key -> cached synced lyrics reach OpenSubsonic.
+      const cleanMeta = await loadTrackMetaForLyrics(cleanTrack.id);
+      const d1Meta = await loadTrackMetaForLyrics(d1.id);
+      assert.ok(cleanMeta?.lyrics_key && d1Meta?.lyrics_key);
+      await query(
+        `UPDATE track_lyrics SET lyrics = $2, metadata_key = $3 WHERE track_id = $1`,
+        [cleanTrack.id, '[00:01.50] Fresh line', cleanMeta.lyrics_key]
+      );
+      await query(
+        `UPDATE track_lyrics SET lyrics = $2, metadata_key = $3 WHERE track_id = $1`,
+        [d1.id, '[00:01.50] First line\n[00:05.00] Second line', d1Meta.lyrics_key]
       );
       const cachedLyrics = (await sub('getLyricsBySongId', { id: String(d1.id) })).lyricsList.structuredLyrics;
       assert.equal(cachedLyrics.length, 1);
       assert.equal(cachedLyrics[0].synced, true);
       assert.equal(cachedLyrics[0].line[0].start, 1500);
       assert.equal(cachedLyrics[0].line[0].value, 'First line');
+      const validLegacy = (await sub('getLyrics', { artist: 'Cache Artist', title: 'Cache Check Song' })).lyrics;
+      assert.equal(validLegacy.value, 'Fresh line');
+
+      // Disable lrclib in user_lyrics_settings -> cached lrclib lyrics must not be served.
+      const disabledLrclib = DEFAULT_LYRICS_SOURCES.map((s) => (s.id === 'lrclib' ? { ...s, enabled: false } : { ...s }));
+      await saveUserLyricsSources(user.id, disabledLrclib);
+      const disabledById = (await sub('getLyricsBySongId', { id: String(cleanTrack.id) })).lyricsList.structuredLyrics;
+      assert.equal(disabledById.length, 0, 'Disabled lyrics source must not be served via OpenSubsonic');
+      const disabledLegacy = (await sub('getLyrics', { artist: 'Cache Artist', title: 'Cache Check Song' })).lyrics;
+      assert.equal(disabledLegacy.value, '', 'Disabled lyrics source must not be served via getLyrics');
+      await query('DELETE FROM user_lyrics_settings WHERE user_id = $1', [user.id]);
 
       // Multi-genre album filter & artist-name search & created_at sort.
       const rageAlbums = (await app.inject({ url: '/api/albums?genre=Hip-Hop&sort=created_at', headers })).json();
@@ -327,6 +370,18 @@ test('OpenSubsonic sync, artwork, edition identity and complete tag metadata', {
         assert.equal(downloadRes.headers['x-tunecloud-transcoded'], undefined);
         assert.equal(downloadRes.rawPayload.subarray(0, 4).toString('ascii'), 'fLaC');
       }
+
+      // BUG-01: getSimilarSongs / getSimilarSongs2 work cleanly when track/artist has a non-empty genre.
+      const similar1 = await sub('getSimilarSongs', { id: String(d1.id), count: '10' });
+      assert.equal(similar1.status, 'ok');
+      assert.ok(Array.isArray(similar1.similarSongs?.song));
+      assert.ok(similar1.similarSongs.song.some((s) => s.id === String(d2.id)));
+      assert.ok(!similar1.similarSongs.song.some((s) => s.id === String(d1.id)));
+
+      const similar2 = await sub('getSimilarSongs2', { id: String(d1.artist_id), count: '10' });
+      assert.equal(similar2.status, 'ok');
+      assert.ok(Array.isArray(similar2.similarSongs2?.song));
+      assert.ok(similar2.similarSongs2.song.some((s) => s.id === String(d1.id)));
     });
   } finally {
     delete process.env.ARTIST_IMAGE_LOOKUP;

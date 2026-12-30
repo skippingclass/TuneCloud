@@ -308,6 +308,205 @@ test('File rename reconciliation & phantom duplicate safeguards', { skip: !datab
       assert.equal(after.content_hash, null);
       assert.equal(after.audio_hash, null);
     });
+
+    await t.test('6. BUG-08: moving one track of a multi-track album keeps canonical folder_path, while moving all tracks updates it', async () => {
+      const oldMultiDir = path.join(musicDir, 'FolderGuardArtist', 'MultiOld');
+      const newMultiDir = path.join(musicDir, 'FolderGuardArtist', 'MultiNew');
+      await fsp.mkdir(oldMultiDir, { recursive: true });
+      await fsp.mkdir(newMultiDir, { recursive: true });
+
+      const t1Old = path.join(oldMultiDir, '01 - Keep.mp3');
+      const t2Old = path.join(oldMultiDir, '02 - Move.mp3');
+      writeMp3(t1Old, { title: 'Keep', artist: 'FolderGuard Artist', album: 'Multi Album', trackNumber: '1' }, 'fg-multi-1');
+      writeMp3(t2Old, { title: 'Move', artist: 'FolderGuard Artist', album: 'Multi Album', trackNumber: '2' }, 'fg-multi-2');
+
+      const oldSingleDir = path.join(musicDir, 'FolderGuardArtist', 'SingleOld');
+      const newSingleDir = path.join(musicDir, 'FolderGuardArtist', 'SingleNew');
+      await fsp.mkdir(oldSingleDir, { recursive: true });
+      await fsp.mkdir(newSingleDir, { recursive: true });
+      const s1Old = path.join(oldSingleDir, '01 - Solo.mp3');
+      writeMp3(s1Old, { title: 'Solo', artist: 'FolderGuard Artist', album: 'Solo Album', trackNumber: '1' }, 'fg-single-1');
+
+      await scanDirectory(musicDir);
+      const multiTracksBefore = (await query(
+        'SELECT id, album_id, file_path FROM tracks WHERE file_path = ANY($1::text[]) ORDER BY track_number ASC',
+        [[t1Old, t2Old]]
+      )).rows;
+      assert.equal(multiTracksBefore.length, 2);
+      const multiAlbumId = multiTracksBefore[0].album_id;
+      assert.equal(multiTracksBefore[1].album_id, multiAlbumId);
+      assert.equal((await query('SELECT folder_path FROM albums WHERE id = $1', [multiAlbumId])).rows[0].folder_path, oldMultiDir);
+
+      const singleBefore = (await query('SELECT id, album_id FROM tracks WHERE file_path = $1', [s1Old])).rows[0];
+      assert.equal((await query('SELECT folder_path FROM albums WHERE id = $1', [singleBefore.album_id])).rows[0].folder_path, oldSingleDir);
+
+      // Move only track 2 of the multi-track album AND move the sole track of the single-track album
+      const t2New = path.join(newMultiDir, '02 - Move.mp3');
+      const s1New = path.join(newSingleDir, '01 - Solo.mp3');
+      await fsp.rename(t2Old, t2New);
+      await fsp.rename(s1Old, s1New);
+
+      await scanDirectory(musicDir);
+
+      // Multi-track album keeps oldMultiDir because track 1 still resides there; both tracks stay live with original IDs.
+      const multiAfter = (await query(
+        'SELECT id, file_path, missing_since FROM tracks WHERE id = ANY($1::int[]) ORDER BY track_number ASC',
+        [multiTracksBefore.map((r) => r.id)]
+      )).rows;
+      assert.equal(multiAfter.length, 2);
+      assert.equal(multiAfter[0].file_path, t1Old);
+      assert.equal(multiAfter[0].missing_since, null);
+      assert.equal(multiAfter[1].file_path, t2New);
+      assert.equal(multiAfter[1].missing_since, null);
+      assert.equal(
+        (await query('SELECT folder_path FROM albums WHERE id = $1', [multiAlbumId])).rows[0].folder_path,
+        oldMultiDir,
+        'Partial track move must not overwrite canonical album folder_path'
+      );
+
+      // Single-track album updates folder_path to newSingleDir.
+      assert.equal(
+        (await query('SELECT folder_path FROM albums WHERE id = $1', [singleBefore.album_id])).rows[0].folder_path,
+        newSingleDir,
+        'Moving all tracks of an album must update album folder_path'
+      );
+
+      // Moving an entire 2-track album together updates its folder_path to the new folder.
+      const wholeOldDir = path.join(musicDir, 'FolderGuardArtist', 'WholeOld');
+      const wholeNewDir = path.join(musicDir, 'FolderGuardArtist', 'WholeNew');
+      await fsp.mkdir(wholeOldDir, { recursive: true });
+      const w1Old = path.join(wholeOldDir, '01 - Whole1.mp3');
+      const w2Old = path.join(wholeOldDir, '02 - Whole2.mp3');
+      writeMp3(w1Old, { title: 'Whole 1', artist: 'FolderGuard Artist', album: 'Whole Album', trackNumber: '1' }, 'fg-whole-1');
+      writeMp3(w2Old, { title: 'Whole 2', artist: 'FolderGuard Artist', album: 'Whole Album', trackNumber: '2' }, 'fg-whole-2');
+      await scanDirectory(musicDir);
+      const wholeAlbumId = (await query('SELECT album_id FROM tracks WHERE file_path = $1', [w1Old])).rows[0].album_id;
+      assert.equal((await query('SELECT folder_path FROM albums WHERE id = $1', [wholeAlbumId])).rows[0].folder_path, wholeOldDir);
+
+      await fsp.rename(wholeOldDir, wholeNewDir);
+      await scanDirectory(musicDir);
+      assert.equal(
+        (await query('SELECT folder_path FROM albums WHERE id = $1', [wholeAlbumId])).rows[0].folder_path,
+        wholeNewDir
+      );
+    });
+
+    await t.test('7. BUG-13: album conflict merge preserves album_motion_covers and keeps target cover on conflict', async () => {
+      const mbid1 = '11111111-2222-3333-4444-555555555555';
+      const srcDir = path.join(musicDir, 'MotionMerge', 'Src1');
+      const dstDir = path.join(musicDir, 'MotionMerge', 'Dst1');
+      await fsp.mkdir(srcDir, { recursive: true });
+      await fsp.mkdir(dstDir, { recursive: true });
+
+      const srcFlac = path.join(srcDir, '01 - Src.flac');
+      const dstFlac = path.join(dstDir, '01 - Dst.flac');
+      writeFlac(srcFlac, {
+        TITLE: 'Track Src',
+        ARTIST: 'Motion Source Artist',
+        ALBUMARTIST: 'Motion Source Artist',
+        ALBUM: 'Motion Merge Album',
+        MUSICBRAINZ_ALBUMID: mbid1,
+        TRACKNUMBER: '1',
+      }, 'motion-merge-src-1');
+      writeFlac(dstFlac, {
+        TITLE: 'Track Dst',
+        ARTIST: 'Motion Target Artist',
+        ALBUMARTIST: 'Motion Target Artist',
+        ALBUM: 'Motion Merge Album',
+        MUSICBRAINZ_ALBUMID: mbid1,
+        TRACKNUMBER: '2',
+      }, 'motion-merge-dst-1');
+
+      await scanDirectory(musicDir);
+      const srcAlbumId = (await query('SELECT album_id FROM tracks WHERE file_path = $1', [srcFlac])).rows[0].album_id;
+      const dstAlbumId = (await query('SELECT album_id FROM tracks WHERE file_path = $1', [dstFlac])).rows[0].album_id;
+      assert.notEqual(srcAlbumId, dstAlbumId);
+
+      await query(
+        `INSERT INTO album_motion_covers (album_id, status, apple_album_id, square_m3u8, tall_m3u8, square_file, tall_file)
+         VALUES ($1, 'ready', 'apple-src-1', 'https://example.test/sq.m3u8', 'https://example.test/tl.m3u8', 'sq1.mp4', 'tl1.mp4')`,
+        [srcAlbumId]
+      );
+
+      // Retag srcFlac so its album artist matches dstFlac -> recomputeAlbums conflictMap merges srcAlbumId into dstAlbumId.
+      writeFlac(srcFlac, {
+        TITLE: 'Track Src',
+        ARTIST: 'Motion Target Artist',
+        ALBUMARTIST: 'Motion Target Artist',
+        ALBUM: 'Motion Merge Album',
+        MUSICBRAINZ_ALBUMID: mbid1,
+        TRACKNUMBER: '1',
+      }, 'motion-merge-src-1');
+      const future = new Date(Date.now() + 5000);
+      await fsp.utimes(srcFlac, future, future);
+
+      await scanDirectory(musicDir);
+
+      assert.equal((await query('SELECT 1 FROM albums WHERE id = $1', [srcAlbumId])).rowCount, 0, 'Source album must be merged and deleted');
+      const dstMotion = (await query('SELECT * FROM album_motion_covers WHERE album_id = $1', [dstAlbumId])).rows[0];
+      assert.ok(dstMotion, 'Target album must inherit album_motion_covers from merged source album');
+      assert.equal(dstMotion.status, 'ready');
+      assert.equal(dstMotion.apple_album_id, 'apple-src-1');
+      assert.equal(dstMotion.square_file, 'sq1.mp4');
+      assert.equal(dstMotion.tall_file, 'tl1.mp4');
+      assert.equal((await query('SELECT 1 FROM album_motion_covers WHERE album_id = $1', [srcAlbumId])).rowCount, 0);
+
+      // Second merge case: when target already has its own motion cover, DO NOTHING preserves target's row.
+      const mbid2 = 'aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee';
+      const srcDir2 = path.join(musicDir, 'MotionMerge', 'Src2');
+      const dstDir2 = path.join(musicDir, 'MotionMerge', 'Dst2');
+      await fsp.mkdir(srcDir2, { recursive: true });
+      await fsp.mkdir(dstDir2, { recursive: true });
+
+      const srcFlac2 = path.join(srcDir2, '01 - Src2.flac');
+      const dstFlac2 = path.join(dstDir2, '01 - Dst2.flac');
+      writeFlac(srcFlac2, {
+        TITLE: 'Track Src 2',
+        ARTIST: 'Motion Source Artist 2',
+        ALBUMARTIST: 'Motion Source Artist 2',
+        ALBUM: 'Motion Keep Target Album',
+        MUSICBRAINZ_ALBUMID: mbid2,
+        TRACKNUMBER: '1',
+      }, 'motion-merge-src-2');
+      writeFlac(dstFlac2, {
+        TITLE: 'Track Dst 2',
+        ARTIST: 'Motion Target Artist 2',
+        ALBUMARTIST: 'Motion Target Artist 2',
+        ALBUM: 'Motion Keep Target Album',
+        MUSICBRAINZ_ALBUMID: mbid2,
+        TRACKNUMBER: '2',
+      }, 'motion-merge-dst-2');
+
+      await scanDirectory(musicDir);
+      const srcAlbum2 = (await query('SELECT album_id FROM tracks WHERE file_path = $1', [srcFlac2])).rows[0].album_id;
+      const dstAlbum2 = (await query('SELECT album_id FROM tracks WHERE file_path = $1', [dstFlac2])).rows[0].album_id;
+      assert.notEqual(srcAlbum2, dstAlbum2);
+
+      await query(
+        `INSERT INTO album_motion_covers (album_id, status, apple_album_id, square_file)
+         VALUES ($1, 'ready', 'apple-src-2', 'src2.mp4'),
+                ($2, 'ready', 'apple-dst-2', 'dst2.mp4')`,
+        [srcAlbum2, dstAlbum2]
+      );
+
+      writeFlac(srcFlac2, {
+        TITLE: 'Track Src 2',
+        ARTIST: 'Motion Target Artist 2',
+        ALBUMARTIST: 'Motion Target Artist 2',
+        ALBUM: 'Motion Keep Target Album',
+        MUSICBRAINZ_ALBUMID: mbid2,
+        TRACKNUMBER: '1',
+      }, 'motion-merge-src-2');
+      const future2 = new Date(Date.now() + 10000);
+      await fsp.utimes(srcFlac2, future2, future2);
+
+      await scanDirectory(musicDir);
+
+      assert.equal((await query('SELECT 1 FROM albums WHERE id = $1', [srcAlbum2])).rowCount, 0);
+      const keptMotion = (await query('SELECT apple_album_id, square_file FROM album_motion_covers WHERE album_id = $1', [dstAlbum2])).rows[0];
+      assert.equal(keptMotion.apple_album_id, 'apple-dst-2', 'Existing target motion cover must be preserved (ON CONFLICT DO NOTHING)');
+      assert.equal(keptMotion.square_file, 'dst2.mp4');
+    });
   } finally {
     await app.close();
     await pool.end();

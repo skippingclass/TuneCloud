@@ -1,4 +1,4 @@
-import { cleanTrackTitle, cleanTrackArtist, extractPrimaryArtist, splitTrackArtistAndTitle } from './lyrics.js';
+import { cleanTrackTitle, cleanTrackArtist, extractPrimaryArtist, splitTrackArtistAndTitle } from './lyrics/trackname.js';
 import { parseTtml } from './lyrics/ttml.js';
 
 const ORIGIN = 'https://lrc.red';

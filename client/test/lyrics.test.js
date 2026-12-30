@@ -1,5 +1,10 @@
+import './setup.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import React from 'react';
+import { createTestDOM, render } from './setup.js';
+import { PlayerProvider, usePlayer } from '../src/context/PlayerContext.jsx';
+import { LyricsContent } from '../src/components/player/LyricsContent.jsx';
 import { parseLrc, activeLineIndex } from '../src/utils/lyrics.js';
 
 test('LRC parses line times, strips word times, and derives line ends', () => {
@@ -31,4 +36,91 @@ test('LRC supports positive and negative offset, BOM/CRLF, stable sorting and em
   assert.deepEqual(parseLrc(null), []);
   assert.deepEqual(parseLrc('[ar:Artist]\nUntimed text'), []);
   assert.equal(activeLineIndex([], 1), -1);
+});
+
+test('BUG-11: compact LyricsContent renders active interlude line with three dots and keeps auto-scroll working', async () => {
+  createTestDOM();
+  globalThis.fetch = async () => ({
+    ok: true,
+    status: 200,
+    headers: { get: () => 'application/json' },
+    text: async () => JSON.stringify({}),
+    json: async () => ({}),
+  });
+
+  const lyricsResult = {
+    loading: false,
+    retry: () => {},
+    data: {
+      synced: true,
+      source: 'lrclib',
+      offsetMs: 0,
+      lines: [
+        { startMs: 1000, endMs: 4000, text: 'Opening line' },
+        { startMs: 4000, endMs: 12000, text: '', isInterlude: true },
+        { startMs: 12000, endMs: 18000, text: 'After interlude' },
+      ],
+    },
+  };
+
+  let player;
+  function Probe() {
+    player = usePlayer();
+    return null;
+  }
+
+  const view = await render(
+    <PlayerProvider userId="bug11-user">
+      <Probe />
+      <LyricsContent compact={true} result={lyricsResult} />
+    </PlayerProvider>
+  );
+
+  try {
+    await React.act(async () => {
+      player.playTrack({ id: 77, title: 'Interlude Song', artist: 'Artist', duration: 20, available: true });
+    });
+
+    const scrollEl = view.container.find((el) => el.className?.includes('lyrics-scroll'));
+    assert.ok(scrollEl, 'Expected .lyrics-scroll container');
+    const scrollCalls = [];
+    scrollEl.scrollTo = (opts) => scrollCalls.push(opts);
+
+    // Move playback time into the interlude (6s, between 4s and 12s)
+    const audio = player.audioRef.current;
+    await React.act(async () => {
+      audio.readyState = 4;
+      audio.duration = 20;
+      audio.currentTime = 6;
+      audio.dispatchEvent({ type: 'timeupdate' });
+    });
+
+    const activeInterlude = view.container.find(
+      (el) => el.className?.includes('lyrics-line') && el.className?.includes('is-interlude') && el.className?.includes('is-active')
+    );
+    assert.ok(activeInterlude, 'Compact mode must render .lyrics-line.is-interlude.is-active during an interlude');
+    const dots = activeInterlude.findAll((el) => el.className?.split(/\s+/).includes('lyrics-dot'));
+    assert.equal(dots.length, 3, 'Interlude line must render three .lyrics-dot elements');
+    assert.ok(scrollCalls.length >= 1, 'Auto-scroll must fire when interlude becomes active');
+
+    // Advance into the following lyric line (13s) -> active line switches cleanly
+    const callsBeforeNext = scrollCalls.length;
+    await React.act(async () => {
+      audio.currentTime = 13;
+      audio.dispatchEvent({ type: 'timeupdate' });
+    });
+
+    const interludeStillActive = view.container.find(
+      (el) => el.className?.includes('is-interlude') && el.className?.includes('is-active')
+    );
+    assert.equal(interludeStillActive, null, 'Interlude must no longer be active after moving to next line');
+    const activeLyric = view.container.find(
+      (el) => el.className?.includes('lyrics-line') && el.className?.includes('is-active') && !el.className?.includes('is-interlude')
+    );
+    assert.ok(activeLyric);
+    assert.match(activeLyric.textContent, /After interlude/);
+    assert.ok(scrollCalls.length > callsBeforeNext, 'Auto-scroll must fire again when moving to next line');
+  } finally {
+    await view.unmount();
+  }
 });

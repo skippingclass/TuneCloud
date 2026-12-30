@@ -1,5 +1,5 @@
 // Ported from plasma_lrc/src/core/trackmatch.h & trackname.cpp
-import { cleanTrackTitle, cleanTrackArtist, splitTrackArtistAndTitle } from '../lyrics.js';
+import { cleanTrackTitle, cleanTrackArtist, splitTrackArtistAndTitle } from './trackname.js';
 
 const DASH_PUNCT_RE = /[_/\-:;~–—−\\]/g;
 const REMOVE_PUNCT_RE = /[.,!?@#%^&*()[\]{}（）【】《》]/g;
@@ -22,6 +22,7 @@ const FEATURE_WITH_RE = /\s*[([（【]\s*(?:feat|ft|with)\.?\s[^([（【)\]）�
 const OFFICIAL_BRACKET_RE = /\s*[([（【][^([（【)\]）】]*(?:official|官方|video|audio|mv|m\/v|lyrics?|visuali[sz]er|hd|hq|4k|clip)[^([（【)\]）】]*[)\]）】]/gi;
 const EDITION_BRACKET_RE = /\s*[([（【][^([（【)\]）】]*(?:re-?master(?:ed)?|deluxe(?:\s+edition)?|anniversary(?:\s+edition)?|original\s+mix|album\s+version|single\s+version|bonus\s+track)[^([（【)\]）】]*[)\]）】]/gi;
 const EDITION_DASH_RE = /\s+[-–—−]\s+(?:\d{4}\s+)?(?:re-?master(?:ed)?|deluxe(?:\s+edition)?|anniversary(?:\s+edition)?|original\s+mix|album\s+version|single\s+version|bonus\s+track)\b.*$/i;
+const TRAILING_HANDLE_RE = /\s+@[\p{L}\p{N}_.-]+$/u;
 
 export function normalizePunctuationAndWhitespace(str) {
   return String(str || '')
@@ -127,6 +128,75 @@ export function matchTitles(candidateTitle, targetTitle) {
   if (!cand.normalized || !target.normalized) return false;
   if (!areVersionsCompatible(target.version, cand.version)) return false;
   return cand.normalized === target.normalized;
+}
+
+function stripTrailingHandles(title) {
+  let s = String(title || '').slice(0, MAX_META_LEN).trim();
+  while (TRAILING_HANDLE_RE.test(s)) {
+    s = s.replace(TRAILING_HANDLE_RE, '').trim();
+  }
+  return s;
+}
+
+function mergeVersions(v1, v2) {
+  return {
+    isLive: v1.isLive || v2.isLive,
+    isAcoustic: v1.isAcoustic || v2.isAcoustic,
+    isRemix: v1.isRemix || v2.isRemix,
+    isInstrumental: v1.isInstrumental || v2.isInstrumental,
+    isSlowed: v1.isSlowed || v2.isSlowed,
+    isSpedUp: v1.isSpedUp || v2.isSpedUp,
+    specificRemix: v1.specificRemix || v2.specificRemix || '',
+  };
+}
+
+export function matchLrclibTitle(candidateTitle, targetTitle) {
+  const rawCand = String(candidateTitle || '').trim();
+  const rawTarget = String(targetTitle || '').trim();
+  if (!rawCand || !rawTarget) return { matched: false, kind: 'none' };
+
+  const candFull = normalizeTitleWithVersion(rawCand);
+  const targetFull = normalizeTitleWithVersion(rawTarget);
+  if (!candFull.normalized || !targetFull.normalized) return { matched: false, kind: 'none' };
+  if (!areVersionsCompatible(targetFull.version, candFull.version)) {
+    return { matched: false, kind: 'none' };
+  }
+  if (candFull.normalized === targetFull.normalized) {
+    return { matched: true, kind: 'exact' };
+  }
+
+  const candStrippedRaw = stripTrailingHandles(rawCand);
+  const targetStrippedRaw = stripTrailingHandles(rawTarget);
+  if (candStrippedRaw === rawCand && targetStrippedRaw === rawTarget) {
+    return { matched: false, kind: 'none' };
+  }
+
+  const candBase = normalizeTitleWithVersion(candStrippedRaw);
+  const targetBase = normalizeTitleWithVersion(targetStrippedRaw);
+  if (!candBase.normalized || !targetBase.normalized) return { matched: false, kind: 'none' };
+
+  const candMergedVer = mergeVersions(candFull.version, candBase.version);
+  const targetMergedVer = mergeVersions(targetFull.version, targetBase.version);
+  if (!areVersionsCompatible(targetMergedVer, candMergedVer)) {
+    return { matched: false, kind: 'none' };
+  }
+  if (candBase.normalized === targetBase.normalized) {
+    return { matched: true, kind: 'decorated' };
+  }
+  return { matched: false, kind: 'none' };
+}
+
+export function maxDurationDiffMs(targetMs) {
+  const ms = Number(targetMs || 0);
+  return Number.isFinite(ms) && ms > 0 ? Math.max(10000, ms * 0.05) : 0;
+}
+
+export function isLrclibDurationCompatible(targetMs, candidateMs, maxDiffMs = maxDurationDiffMs(targetMs)) {
+  const tMs = Number(targetMs || 0);
+  const cMs = Number(candidateMs || 0);
+  if (!Number.isFinite(tMs) || tMs <= 0 || !Number.isFinite(cMs) || cMs <= 0) return false;
+  const limit = Number.isFinite(maxDiffMs) && maxDiffMs > 0 ? maxDiffMs : maxDurationDiffMs(tMs);
+  return Math.abs(tMs - cMs) <= limit;
 }
 
 export function matchArtists(candidateArtistsInput, targetArtist) {

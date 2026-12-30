@@ -58,20 +58,26 @@ function readStoredToken() {
 
 let token = readStoredToken();
 
-const boundStorageWindows = new WeakSet();
+const boundStorageAdders = new WeakMap();
 function ensureStorageListener() {
   if (typeof window === 'undefined' || typeof window.addEventListener !== 'function') return;
-  if (boundStorageWindows.has(window)) return;
-  boundStorageWindows.add(window);
+  if (boundStorageAdders.get(window) === window.addEventListener) return;
+  boundStorageAdders.set(window, window.addEventListener);
   window.addEventListener('storage', (event) => {
     if (event.key !== 'tunecloud-token') return;
     const prev = token;
     const next = event.newValue || null;
-    token = next;
     if (prev !== next) {
-      authChangedListeners.forEach((fn) => {
-        try { fn(token); } catch {}
-      });
+      if (!next) {
+        emitAuthExpired({ reason: 'storage_logout', status: 401, message: 'Signed out in another tab' });
+      } else {
+        token = next;
+        authChangedListeners.forEach((fn) => {
+          try { fn(token); } catch {}
+        });
+      }
+    } else if (!next && event.oldValue) {
+      emitAuthExpired({ reason: 'storage_logout', status: 401, message: 'Signed out in another tab' });
     }
   });
 }

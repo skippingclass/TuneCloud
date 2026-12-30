@@ -6,19 +6,23 @@ import path from 'path';
 import { fileURLToPath } from 'url';
 import Fastify from 'fastify';
 import {
+  TRANSCODE_PROFILES,
   initTranscoder,
   shutdownTranscoder,
   getTranscodeCapabilities,
+  normalizeTargetBitrate,
   resolveTranscodePlan,
   buildFfmpegArgs,
   buildCacheKey,
+  cachePathFor,
   lookupTranscodeCache,
+  openTranscodeCache,
   createLiveTranscodeStream,
   getTranscodeCacheStats,
   clearTranscodeCache,
   getActiveTranscodeProcessCount,
 } from '../src/transcode.js';
-import { sendTrackAudio } from '../src/streaming.js';
+import { sendTrackAudio, serveValidatedFile } from '../src/streaming.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const FIXTURES_DIR = path.join(__dirname, 'fixtures', 'tags');
@@ -269,4 +273,143 @@ test('timeOffset seeking produces a shorter stream and aborting kills FFmpeg cle
   }
   assert.equal(getActiveTranscodeProcessCount(), 0);
   assert.equal(getTranscodeCapabilities().enabled, true);
+});
+
+test('BUG-09: non-finite/invalid bitrate falls back to profile default and never emits -b:a 0k', async (t) => {
+  if (!caps.enabled) {
+    t.skip('ffmpeg binary unavailable');
+    return;
+  }
+
+  const flacTrack = { file_path: SAMPLE_FLAC, format: 'flac', bitrate: 320000, duration: 5 };
+  for (const badBitrate of ['Infinity', Infinity, '1e999', 'NaN', '-1', '', undefined]) {
+    const plan = resolveTranscodePlan(flacTrack, { format: 'opus', bitrate: badBitrate }, { isSubsonic: false });
+    assert.equal(plan.transcode, true, `expected transcode=true for bitrate=${String(badBitrate)}`);
+    assert.equal(plan.bitrate, TRANSCODE_PROFILES.opus.defaultBitrate, `expected defaultBitrate for bitrate=${String(badBitrate)}`);
+    const args = buildFfmpegArgs(SAMPLE_FLAC, plan);
+    assert.equal(args.includes('0k'), false, `FFmpeg args must never include 0k for bitrate=${String(badBitrate)}`);
+  }
+
+  // Direct normalizeTargetBitrate checks
+  assert.equal(normalizeTargetBitrate('Infinity', TRANSCODE_PROFILES.opus), TRANSCODE_PROFILES.opus.defaultBitrate);
+  assert.equal(normalizeTargetBitrate('1e999', TRANSCODE_PROFILES.mp3), TRANSCODE_PROFILES.mp3.defaultBitrate);
+  assert.equal(normalizeTargetBitrate('-5', TRANSCODE_PROFILES.aac), TRANSCODE_PROFILES.aac.defaultBitrate);
+  assert.equal(normalizeTargetBitrate('Infinity', null), 0);
+
+  // Without format, invalid bitrate does not trigger a broken transcode
+  const noFormatPlan = resolveTranscodePlan(flacTrack, { bitrate: 'Infinity' }, { isSubsonic: false });
+  assert.equal(noFormatPlan.transcode, false);
+
+  // HTTP /stream with bitrate=Infinity produces a valid 200 opus stream at default bitrate
+  const app = Fastify();
+  app.get('/stream', async (req, reply) => sendTrackAudio(req, reply, flacTrack, req.query || {}));
+  await app.ready();
+  try {
+    const res = await app.inject({ method: 'GET', url: '/stream?format=opus&bitrate=Infinity' });
+    assert.equal(res.statusCode, 200);
+    assert.equal(res.headers['x-tunecloud-bitrate'], String(TRANSCODE_PROFILES.opus.defaultBitrate));
+    assert.equal(res.rawPayload.subarray(0, 4).toString('ascii'), 'OggS');
+  } finally {
+    await app.close();
+  }
+});
+
+test('BUG-10: openTranscodeCache serves full bytes after disk unlink and closes handles on HEAD/416 without fd leaks', async (t) => {
+  if (!caps.enabled) {
+    t.skip('ffmpeg binary unavailable');
+    return;
+  }
+
+  const profile = TRANSCODE_PROFILES.opus;
+  const payload = Buffer.from('OggS-cached-transcode-payload-0123456789abcdef'.repeat(64));
+
+  // 1. Direct handle read survives concurrent unlink
+  const key1 = 'bug10-unlink-direct';
+  const file1 = cachePathFor(key1, profile);
+  await fs.promises.writeFile(file1, payload);
+
+  const opened1 = await openTranscodeCache(key1, profile);
+  assert.ok(opened1);
+  assert.equal(opened1.stat.size, payload.length);
+  await fs.promises.unlink(file1);
+
+  const readBack = await collectStream(opened1.handle.createReadStream({ autoClose: true }));
+  assert.deepEqual(readBack, payload);
+  // Wait briefly for autoClose fd release
+  for (let i = 0; i < 20 && opened1.handle.fd !== -1; i++) {
+    await new Promise((r) => setTimeout(r, 10));
+  }
+  assert.equal(opened1.handle.fd, -1, 'FileHandle must be closed after stream finishes');
+
+  // 2. serveValidatedFile with pre-opened handle streams full body and 206 Range after unlink, and closes on HEAD & 416
+  const handles = [];
+  const app = Fastify();
+  app.route({
+    method: ['GET', 'HEAD'],
+    url: '/cached/:key',
+    handler: async (req, reply) => {
+      const opened = await openTranscodeCache(req.params.key, profile);
+      assert.ok(opened);
+      handles.push(opened.handle);
+      // Unlink immediately after open to simulate concurrent cache eviction / clearTranscodeCache()
+      await fs.promises.unlink(opened.path);
+      return serveValidatedFile(
+        req,
+        reply,
+        opened.path,
+        opened.stat.size,
+        profile.format,
+        { 'X-TuneCloud-Cache': 'hit' },
+        { fileHandle: opened.handle }
+      );
+    },
+  });
+  await app.ready();
+
+  try {
+    // Full GET after unlink
+    const keyGet = 'bug10-http-get';
+    await fs.promises.writeFile(cachePathFor(keyGet, profile), payload);
+    const getRes = await app.inject({ method: 'GET', url: `/cached/${keyGet}` });
+    assert.equal(getRes.statusCode, 200);
+    assert.deepEqual(getRes.rawPayload, payload);
+
+    // Partial Range 206 after unlink
+    const keyRange = 'bug10-http-range';
+    await fs.promises.writeFile(cachePathFor(keyRange, profile), payload);
+    const rangeRes = await app.inject({
+      method: 'GET',
+      url: `/cached/${keyRange}`,
+      headers: { range: 'bytes=10-49' },
+    });
+    assert.equal(rangeRes.statusCode, 206);
+    assert.deepEqual(rangeRes.rawPayload, payload.subarray(10, 50));
+
+    // HEAD closes handle without streaming
+    const keyHead = 'bug10-http-head';
+    await fs.promises.writeFile(cachePathFor(keyHead, profile), payload);
+    const headRes = await app.inject({ method: 'HEAD', url: `/cached/${keyHead}` });
+    assert.equal(headRes.statusCode, 200);
+    assert.equal(headRes.headers['content-length'], String(payload.length));
+
+    // Invalid Range (416) closes handle without streaming
+    const key416 = 'bug10-http-416';
+    await fs.promises.writeFile(cachePathFor(key416, profile), payload);
+    const errRangeRes = await app.inject({
+      method: 'GET',
+      url: `/cached/${key416}`,
+      headers: { range: `bytes=${payload.length + 100}-` },
+    });
+    assert.equal(errRangeRes.statusCode, 416);
+
+    // All handles must be closed (fd === -1)
+    for (let i = 0; i < 30 && handles.some((h) => h.fd !== -1); i++) {
+      await new Promise((r) => setTimeout(r, 10));
+    }
+    for (const h of handles) {
+      assert.equal(h.fd, -1, 'Every opened FileHandle must be closed on GET/Range/HEAD/416');
+    }
+  } finally {
+    await app.close();
+  }
 });

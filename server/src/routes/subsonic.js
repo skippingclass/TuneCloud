@@ -30,6 +30,8 @@ import { resolveCoverFile, sendCoverFile } from '../cover.js';
 import { resolveArtistCover } from '../artist-cover.js';
 import { readEmbeddedLyrics } from '../lyrics.js';
 import { parseTtml } from '../lyrics/ttml.js';
+import { loadTrackMetaForLyrics } from '../lyrics-cache.js';
+import { effectiveLyricsCacheKey, getUserLyricsSources } from '../lyrics-settings.js';
 import { getScanState, startScanInBackground } from './scan.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -305,20 +307,32 @@ async function loadTrackLyrics(filePath, trackId = null, userId = null) {
   let plainCached = null;
   if (trackId) {
     try {
-      // Do not redistribute Spicy Lyrics cache via OpenSubsonic where provider attribution cannot be displayed.
-      const { rows } = await query(
-        "SELECT synced, lyrics, offset_ms FROM track_lyrics WHERE track_id = $1 AND COALESCE(source, '') != 'spicy_lyrics'",
-        [trackId],
-      );
-      const cached = rows[0];
-      if (cached?.lyrics?.trim()) {
-        const effOffset = hasUserRow ? userOffsetMs : (Number(cached.offset_ms || 0) || 0);
-        if (cached.synced) {
-          const parsed = parseLrc(cached.lyrics, effOffset);
-          if (parsed.lines.length) return { ...parsed, offsetMs: effOffset };
-        } else {
-          const lines = cached.lyrics.split(/\r?\n/).map((value) => ({ value }));
-          if (lines.length) plainCached = { synced: false, lines };
+      const meta = await loadTrackMetaForLyrics(trackId);
+      if (meta?.lyrics_key) {
+        const userSources = await getUserLyricsSources(userId);
+        const wantedKey = effectiveLyricsCacheKey(meta.lyrics_key, userSources);
+        const enabledSet = new Set(userSources.filter((s) => s.enabled).map((s) => s.id));
+        if (wantedKey && enabledSet.size > 0) {
+          // Do not redistribute Spicy Lyrics cache via OpenSubsonic where provider attribution cannot be displayed.
+          const { rows } = await query(
+            `SELECT synced, lyrics, source
+             FROM track_lyrics
+             WHERE track_id = $1
+               AND metadata_key = $2
+               AND COALESCE(source, '') != 'spicy_lyrics'`,
+            [trackId, wantedKey],
+          );
+          const cached = rows[0];
+          if (cached?.lyrics?.trim() && enabledSet.has(cached.source)) {
+            const effOffset = hasUserRow ? userOffsetMs : 0;
+            if (cached.synced) {
+              const parsed = parseLrc(cached.lyrics, effOffset);
+              if (parsed.lines.length) return { ...parsed, offsetMs: effOffset };
+            } else {
+              const lines = cached.lyrics.split(/\r?\n/).map((value) => ({ value }));
+              if (lines.length) plainCached = { synced: false, lines };
+            }
+          }
         }
       }
     } catch {}
@@ -1872,8 +1886,8 @@ export default async function subsonicRoutes(fastify) {
     }
     if (targetGenre) {
       queryParams.push(targetGenre);
+      const genreIdx = queryParams.length;
       queryParams.push(targetArtistId || 0);
-      const genreIdx = queryParams.length - 1;
       const artistIdx = queryParams.length;
       conds.push(`(LOWER(t.genre) = LOWER($${genreIdx}) OR t.artist_id = $${artistIdx})`);
     } else if (targetArtistId) {

@@ -1291,6 +1291,12 @@ export async function refreshAlbumsMetadata(client, touchedAlbumIds, { transacti
         await client.query(`INSERT INTO album_credits (album_id, artist_id, role, credited_as)
           SELECT $1, artist_id, role, credited_as FROM album_credits WHERE album_id = $2
           ON CONFLICT DO NOTHING`, [targetAlbumId, albumId]);
+        await client.query(`INSERT INTO album_motion_covers
+          (album_id, status, apple_album_id, square_m3u8, tall_m3u8, square_file, tall_file, checked_at, updated_at)
+          SELECT $1, status, apple_album_id, square_m3u8, tall_m3u8, square_file, tall_file, checked_at, updated_at
+          FROM album_motion_covers
+          WHERE album_id = $2
+          ON CONFLICT (album_id) DO NOTHING`, [targetAlbumId, albumId]);
         await client.query(`UPDATE albums target SET cover_path = COALESCE(target.cover_path, source.cover_path)
           FROM albums source WHERE target.id = $1 AND source.id = $2`, [targetAlbumId, albumId]);
         await client.query('DELETE FROM albums WHERE id = $1', [albumId]);
@@ -1759,14 +1765,29 @@ export async function scanDirectory(
               );
             }
           }
+          const movedAlbumIds = new Set();
           for (const upd of pathUpdates) {
             await client.query(
               'UPDATE tracks SET file_path = $1, file_name = $2, missing_since = NULL WHERE id = $3',
               [upd.newPath, upd.newFileName, upd.id]
             );
             if (upd.albumId && upd.oldFolder !== upd.newFolder) {
-              const normNewFolder = normalizeAlbumFolder(upd.newFolder);
-              await client.query('UPDATE albums SET folder_path = $1 WHERE id = $2', [normNewFolder, upd.albumId]);
+              movedAlbumIds.add(upd.albumId);
+            }
+          }
+          for (const albumId of movedAlbumIds) {
+            const { rows: liveRows } = await client.query(
+              'SELECT file_path FROM tracks WHERE album_id = $1 AND missing_since IS NULL',
+              [albumId]
+            );
+            const folders = new Set(
+              liveRows
+                .map((r) => normalizeAlbumFolder(path.dirname(r.file_path)))
+                .filter(Boolean)
+            );
+            if (folders.size === 1) {
+              const [soleFolder] = folders;
+              await client.query('UPDATE albums SET folder_path = $1 WHERE id = $2', [soleFolder, albumId]);
             }
           }
         }, { fastCommit: true });

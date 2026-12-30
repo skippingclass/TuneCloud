@@ -5,7 +5,7 @@ import { streamOpened, streamClosed, recordTranscodeRequest } from './metrics.js
 import {
   resolveTranscodePlan,
   buildCacheKey,
-  lookupTranscodeCache,
+  openTranscodeCache,
   ensureCachedTranscode,
   createLiveTranscodeStream,
   estimateTranscodedBytes,
@@ -82,9 +82,13 @@ export async function findEmptyMimeFlacPictureOffsets(filePath, fileSize) {
   }
 }
 
-function createAudioReadStream(filePath, { start, end }, patchOffsets) {
-  const streamOpts = start !== undefined ? { start, end } : undefined;
-  const fileStream = fs.createReadStream(filePath, streamOpts);
+function createAudioReadStream(filePath, { start, end }, patchOffsets, fileHandle = null) {
+  const streamOpts = fileHandle
+    ? { ...(start !== undefined ? { start, end } : {}), autoClose: true }
+    : (start !== undefined ? { start, end } : undefined);
+  const fileStream = fileHandle
+    ? fileHandle.createReadStream(streamOpts)
+    : fs.createReadStream(filePath, streamOpts);
   const streamStart = start ?? 0;
   const streamEnd = end ?? Infinity;
   const relevant = patchOffsets.filter(off => off >= streamStart && off <= streamEnd);
@@ -221,57 +225,68 @@ function mergeReplyHeaders(reply, explicitHeaders) {
   return merged;
 }
 
-async function serveValidatedFile(req, reply, filePath, fileSize, format, extraHeaders = {}) {
-  const contentType = contentTypeFor(format);
-  const range = parseRange(req.headers.range, fileSize);
-  const isHead = req.method === 'HEAD';
+export async function serveValidatedFile(req, reply, filePath, fileSize, format, extraHeaders = {}, { fileHandle = null } = {}) {
+  let handleOwned = Boolean(fileHandle);
+  try {
+    const contentType = contentTypeFor(format);
+    const range = parseRange(req.headers.range, fileSize);
+    const isHead = req.method === 'HEAD';
 
-  const patchOffsets = !isHead && (format || '').toLowerCase() === 'flac' && (!range || !range.invalid)
-    ? await findEmptyMimeFlacPictureOffsets(filePath, fileSize)
-    : [];
+    const patchOffsets = !fileHandle && !isHead && (format || '').toLowerCase() === 'flac' && (!range || !range.invalid)
+      ? await findEmptyMimeFlacPictureOffsets(filePath, fileSize)
+      : [];
 
-  if (isDisconnected(req, reply)) {
-    return;
-  }
+    if (isDisconnected(req, reply)) {
+      return;
+    }
 
-  reply.hijack();
+    reply.hijack();
 
-  if (range?.invalid) {
-    reply.raw.writeHead(416, mergeReplyHeaders(reply, { 'Content-Range': `bytes */${fileSize}`, 'Accept-Ranges': 'bytes' }));
-    reply.raw.end();
-    return;
-  }
+    if (range?.invalid) {
+      reply.raw.writeHead(416, mergeReplyHeaders(reply, { 'Content-Range': `bytes */${fileSize}`, 'Accept-Ranges': 'bytes' }));
+      reply.raw.end();
+      return;
+    }
 
-  if (range) {
-    const { start, end } = range;
-    reply.raw.writeHead(206, mergeReplyHeaders(reply, {
-      'Content-Range': `bytes ${start}-${end}/${fileSize}`,
-      'Accept-Ranges': 'bytes',
-      'Content-Length': end - start + 1,
+    if (range) {
+      const { start, end } = range;
+      reply.raw.writeHead(206, mergeReplyHeaders(reply, {
+        'Content-Range': `bytes ${start}-${end}/${fileSize}`,
+        'Accept-Ranges': 'bytes',
+        'Content-Length': end - start + 1,
+        'Content-Type': contentType,
+        'Cache-Control': 'private, no-store',
+        ...extraHeaders,
+      }));
+      if (isHead) {
+        reply.raw.end();
+        return;
+      }
+      const stream = createAudioReadStream(filePath, { start, end }, patchOffsets, fileHandle);
+      handleOwned = false;
+      pipeWithTracking(stream, reply.raw);
+      return;
+    }
+
+    reply.raw.writeHead(200, mergeReplyHeaders(reply, {
+      'Content-Length': fileSize,
       'Content-Type': contentType,
       'Cache-Control': 'private, no-store',
+      'Accept-Ranges': 'bytes',
       ...extraHeaders,
     }));
     if (isHead) {
       reply.raw.end();
       return;
     }
-    pipeWithTracking(createAudioReadStream(filePath, { start, end }, patchOffsets), reply.raw);
-    return;
+    const stream = createAudioReadStream(filePath, {}, patchOffsets, fileHandle);
+    handleOwned = false;
+    pipeWithTracking(stream, reply.raw);
+  } finally {
+    if (handleOwned && fileHandle) {
+      await fileHandle.close().catch(() => {});
+    }
   }
-
-  reply.raw.writeHead(200, mergeReplyHeaders(reply, {
-    'Content-Length': fileSize,
-    'Content-Type': contentType,
-    'Cache-Control': 'private, no-store',
-    'Accept-Ranges': 'bytes',
-    ...extraHeaders,
-  }));
-  if (isHead) {
-    reply.raw.end();
-    return;
-  }
-  pipeWithTracking(createAudioReadStream(filePath, {}, patchOffsets), reply.raw);
 }
 
 /**
@@ -332,20 +347,21 @@ export async function sendTrackAudio(req, reply, track, rawParams = {}, opts = {
 
   // 1. Cache HIT (only for t = 0 requests) -> full HTTP 206 Range with exact Content-Length!
   if (cacheKey && cacheEnabled) {
-    const cachedPath = await lookupTranscodeCache(cacheKey, plan.profile);
-    if (cachedPath) {
-      try {
-        const cachedStat = await fs.promises.stat(cachedPath);
-        if (cachedStat.isFile() && cachedStat.size > 0) {
-          recordTranscodeRequest(plan.profile.format, 'cache_hit');
-          return serveValidatedFile(req, reply, cachedPath, cachedStat.size, plan.profile.format, {
-            ...transcodeHeaders,
-            'X-TuneCloud-Cache': 'hit',
-          });
-        }
-      } catch {
-        // Evicted concurrently; fall through to transcode.
-      }
+    const cached = await openTranscodeCache(cacheKey, plan.profile);
+    if (cached) {
+      recordTranscodeRequest(plan.profile.format, 'cache_hit');
+      return serveValidatedFile(
+        req,
+        reply,
+        cached.path,
+        cached.stat.size,
+        plan.profile.format,
+        {
+          ...transcodeHeaders,
+          'X-TuneCloud-Cache': 'hit',
+        },
+        { fileHandle: cached.handle }
+      );
     }
   }
 
@@ -391,14 +407,22 @@ export async function sendTrackAudio(req, reply, track, rawParams = {}, opts = {
         return;
       }
       if (cachedPath) {
-        const cachedStat = await fs.promises.stat(cachedPath);
-        if (cachedStat.isFile() && cachedStat.size > 0) {
+        const cached = await openTranscodeCache(cacheKey, plan.profile);
+        if (cached) {
           detachDisconnect();
           recordTranscodeRequest(plan.profile.format, 'cache_hit');
-          return serveValidatedFile(req, reply, cachedPath, cachedStat.size, plan.profile.format, {
-            ...transcodeHeaders,
-            'X-TuneCloud-Cache': 'hit',
-          });
+          return serveValidatedFile(
+            req,
+            reply,
+            cached.path,
+            cached.stat.size,
+            plan.profile.format,
+            {
+              ...transcodeHeaders,
+              'X-TuneCloud-Cache': 'hit',
+            },
+            { fileHandle: cached.handle }
+          );
         }
       }
     } catch {

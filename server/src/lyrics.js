@@ -4,102 +4,38 @@ import * as mm from 'music-metadata';
 import { isWithinRoot } from './paths.js';
 import { filterSyncedLrc, parseImportedLyrics } from './lyrics/lrc.js';
 import { parseTtml } from './lyrics/ttml.js';
-import { matchCandidate, prepareTrackMeta } from './lyrics/trackmatch.js';
+import {
+  tidy,
+  cleanTrackTitle,
+  cleanTrackArtist,
+  extractPrimaryArtist,
+  splitTrackArtistAndTitle,
+} from './lyrics/trackname.js';
+import { prepareTrackMeta } from './lyrics/trackmatch.js';
+import {
+  MAX_LRCLIB_MANUAL_ATTEMPTS,
+  DECORATED_MAX_DURATION_DIFF_MS,
+  buildLrclibVariants,
+  buildLrclibAttempts,
+  evaluateLrclibCandidate,
+} from './lyrics/lrclib-search.js';
 
+export {
+  cleanTrackTitle,
+  cleanTrackArtist,
+  extractPrimaryArtist,
+  splitTrackArtistAndTitle,
+};
+
+const LRCLIB_API_BASE = 'https://lrclib.net/api';
 const USER_AGENT = 'TuneCloud/1.0 (https://github.com/skippingclass/TuneCloud)';
-const FETCH_TIMEOUT_MS = 4000;
+const DEFAULT_LRCLIB_TIMEOUT_MS = 4500;
+const MIN_ATTEMPT_BUDGET_MS = 700;
+const PER_REQUEST_MAX_TIMEOUT_MS = 2500;
+const PER_REQUEST_MIN_TIMEOUT_MS = 500;
+const MIN_REQUEST_GAP_MS = 250;
 const MAX_JSON_RESPONSE_BYTES = 1024 * 1024;
-const MAX_META_LEN = 512;
-
-// Bracketed noise: (Official Video), [4K], (Lyrics), (MV), (Премьера), (текст песни), etc.
-const BRACKETED_NOISE = /[[(]\s*(?:(?:official\s*)?(?:music\s*)?(?:video|audio|lyrics?(?:\s*video)?|visuali[sz]er|mv|m\/v|hd|hq|live|clip(?:\s*officiel)?|videoclip|клип|текст(?:\s*песни)?|official)\s*|(?:4k|1080p|премьера)[^()[\]]*)[\])]/gi;
-const CHAPTER_TAIL = /\s*[|｜].*$/g;
-const FEATURE_BRACKET = /\s*[[(]\s*(?:feat|ft)\.?\s[^()[\]]*[)\]]/gi;
-const FEATURE_TAIL = /\s+(?:feat|ft)\.?\s.*$/gi;
-const QUALITY_TAIL = /\s+(?:4k|hd|hq|mv|m\/v)\s*$/gi;
-const LEADING_TRACK_NUM = /^\s*\d{1,3}[\s.-]+/;
-const AUDIO_EXT = /\.(?:mp3|flac|m4a|wav|ogg|opus|aac|wma)$/i;
-const TRAILING_DASH_CHAR = /[\s\-–—−]/;
-
-const TOPIC_SUFFIX = /\s*-\s*Topic$/i;
-const VEVO_SUFFIX = /\s*VEVO$/i;
-const ARTIST_FEATURE_BRACKET = /\s*[,;]?\s*\((?:feat|ft)\.?\s[^()]*\)/gi;
-const ARTIST_FEATURE_TAIL = /\s*[,;]?\s+(?:feat|ft)\.?\s.*$/gi;
-const OFFICIAL_SUFFIX = /\s+(?:official|официальный)\s*$/gi;
-
-function tidy(str) {
-  return String(str || '').replace(/\s+/g, ' ').trim();
-}
-
-/**
- * Clean track title by removing bracketed noise, extensions, track numbers, and feature suffixes
- * Following plasma-lrc cleaning heuristics.
- */
-export function cleanTrackTitle(title) {
-  if (!title) return '';
-  let cleaned = tidy(String(title).slice(0, MAX_META_LEN));
-  cleaned = cleaned.replace(AUDIO_EXT, '');
-  cleaned = cleaned.replace(LEADING_TRACK_NUM, '');
-  cleaned = cleaned.replace(BRACKETED_NOISE, '');
-  cleaned = cleaned.replace(CHAPTER_TAIL, '');
-  cleaned = cleaned.replace(FEATURE_BRACKET, '');
-  cleaned = cleaned.replace(FEATURE_TAIL, '');
-  cleaned = tidy(cleaned);
-
-  let end = cleaned.length;
-  while (end > 0 && TRAILING_DASH_CHAR.test(cleaned[end - 1])) {
-    end -= 1;
-  }
-  cleaned = cleaned.slice(0, end);
-
-  cleaned = cleaned.replace(QUALITY_TAIL, '');
-  return tidy(cleaned);
-}
-
-/**
- * Clean artist name by stripping VEVO, Topic, feature tags
- */
-export function cleanTrackArtist(artist) {
-  if (!artist) return '';
-  let cleaned = tidy(String(artist).slice(0, MAX_META_LEN));
-  cleaned = cleaned.replace(TOPIC_SUFFIX, '');
-  cleaned = cleaned.replace(VEVO_SUFFIX, '');
-  cleaned = cleaned.replace(ARTIST_FEATURE_BRACKET, '');
-  cleaned = cleaned.replace(ARTIST_FEATURE_TAIL, '');
-  cleaned = tidy(cleaned);
-  cleaned = cleaned.replace(OFFICIAL_SUFFIX, '');
-  return tidy(cleaned);
-}
-
-/**
- * Extract primary artist when multiple artists are credited (comma, slash, &, feat)
- */
-export function extractPrimaryArtist(artist) {
-  const cleaned = cleanTrackArtist(artist);
-  if (!cleaned) return '';
-  const parts = cleaned.split(/\s*[,;]\s*|\s+(?:feat\.?|ft\.?|featuring|vs\.?)\s+/i);
-  return tidy(parts[0] || cleaned);
-}
-
-/**
- * Split "Artist - Title" format if artist is embedded in title
- */
-export function splitTrackArtistAndTitle(artist, title) {
-  let a = tidy(artist);
-  let t = tidy(title);
-  const match = t.match(/^(.+?)\s+[-–—−]\s+(.+)$/);
-  if (match) {
-    const left = tidy(match[1]);
-    const right = tidy(match[2]);
-    if (left && right) {
-      if (!a || a.toLowerCase().includes(left.toLowerCase()) || left.toLowerCase().includes(a.toLowerCase())) {
-        a = left;
-        t = right;
-      }
-    }
-  }
-  return { artist: a, title: t };
-}
+const MAX_MANUAL_CANDIDATES = 30;
 
 export const MAX_LYRICS_FILE_SIZE = 128 * 1024; // 128 KB
 
@@ -317,11 +253,14 @@ export async function readEmbeddedLyrics(trackPath, { durationMs = 0 } = {}) {
   return null;
 }
 
-async function fetchJsonSafe(url, { timeoutMs = FETCH_TIMEOUT_MS, fetchImpl = globalThis.fetch, deadline = 0 } = {}) {
-  const remaining = deadline > 0 ? Math.min(timeoutMs, deadline - Date.now()) : timeoutMs;
-  if (remaining <= 0) return null;
+function sleepMs(ms) {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+async function fetchLrclibJson(url, { timeoutMs = PER_REQUEST_MAX_TIMEOUT_MS, fetchImpl = globalThis.fetch } = {}) {
+  const clampedTimeout = Math.max(PER_REQUEST_MIN_TIMEOUT_MS, Math.min(PER_REQUEST_MAX_TIMEOUT_MS, Number(timeoutMs) || PER_REQUEST_MAX_TIMEOUT_MS));
   const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), remaining);
+  const timer = setTimeout(() => controller.abort(), clampedTimeout);
   try {
     const res = await fetchImpl(url, {
       signal: controller.signal,
@@ -331,241 +270,299 @@ async function fetchJsonSafe(url, { timeoutMs = FETCH_TIMEOUT_MS, fetchImpl = gl
         Accept: 'application/json',
       },
     });
+    if (!res || typeof res.status !== 'number') {
+      return { status: 'unavailable' };
+    }
     if (!res.ok) {
       await res.body?.cancel?.().catch(() => {});
-      return null;
+      if (res.status === 404) return { status: 'not_found' };
+      if (res.status === 429) return { status: 'rate_limited' };
+      if (res.status >= 500) return { status: 'unavailable' };
+      return { status: 'http_error' };
     }
-    const contentLength = parseInt(res.headers.get('content-length'), 10);
+    const contentLengthHeader = res.headers?.get?.('content-length');
+    const contentLength = contentLengthHeader != null ? parseInt(contentLengthHeader, 10) : NaN;
     if (Number.isFinite(contentLength) && contentLength > MAX_JSON_RESPONSE_BYTES) {
       await res.body?.cancel?.().catch(() => {});
-      return null;
+      return { status: 'unavailable' };
     }
     if (!res.body) {
-      const text = await res.text();
-      if (Buffer.byteLength(text, 'utf8') > MAX_JSON_RESPONSE_BYTES) return null;
-      return JSON.parse(text);
+      if (typeof res.text === 'function') {
+        const text = await res.text();
+        if (Buffer.byteLength(text, 'utf8') > MAX_JSON_RESPONSE_BYTES) return { status: 'unavailable' };
+        return { status: 'ok', data: JSON.parse(text) };
+      }
+      if (typeof res.json === 'function') {
+        return { status: 'ok', data: await res.json() };
+      }
+      return { status: 'unavailable' };
     }
     const chunks = [];
     let totalBytes = 0;
     for await (const chunk of res.body) {
-      totalBytes += chunk.length;
+      const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+      totalBytes += buf.length;
       if (totalBytes > MAX_JSON_RESPONSE_BYTES) {
         controller.abort();
-        return null;
+        await res.body?.cancel?.().catch(() => {});
+        return { status: 'unavailable' };
       }
-      chunks.push(chunk);
+      chunks.push(buf);
     }
-    return JSON.parse(Buffer.concat(chunks).toString('utf8'));
+    const data = JSON.parse(Buffer.concat(chunks).toString('utf8'));
+    return { status: 'ok', data };
   } catch {
-    return null;
+    return { status: 'unavailable' };
   } finally {
     clearTimeout(timer);
   }
 }
 
-function scoreSearchMatch(cand, target) {
-  if (!cand) return -1;
-  const hasValidSynced = typeof cand.syncedLyrics === 'string' && cand.syncedLyrics.trim().length > 0 && Boolean(filterSyncedLrc(cand.syncedLyrics));
-  const hasPlain = typeof cand.plainLyrics === 'string' && cand.plainLyrics.trim().length > 0;
-  if (!hasValidSynced && !hasPlain) return -1;
-  const candTitle = String(cand.trackName || cand.name || '').trim();
-  const candArtist = String(cand.artistName || '').trim();
-  const candDurMs = Number(cand.duration || 0) > 0 ? Math.round(Number(cand.duration) * 1000) : 0;
+function buildSyncedResult(cand) {
+  if (typeof cand?.syncedLyrics !== 'string' || !cand.syncedLyrics.trim()) return null;
+  const lrc = filterSyncedLrc(cand.syncedLyrics);
+  if (!lrc) return null;
+  const out = {
+    synced: true,
+    type: lrc.enhancedLyrics ? 'syllable' : 'line',
+    lyrics: lrc.lyrics,
+    source: 'lrclib',
+  };
+  if (lrc.enhancedLyrics) out.enhancedLyrics = lrc.enhancedLyrics;
+  return out;
+}
 
-  if (target && !matchCandidate(target, candTitle, candArtist, candDurMs, 15000)) {
-    return -1;
-  }
-
-  let score = 0;
-  if (hasValidSynced) score += 50;
-  if (hasPlain) score += 20;
-
-  const targetDuration = target?.duration || 0;
-  if (targetDuration && cand.duration) {
-    const diff = Math.abs(cand.duration - targetDuration);
-    if (diff <= 2) score += 35;
-    else if (diff <= 5) score += 25;
-    else if (diff <= 10) score += 15;
-    else if (diff <= 20) score += 5;
-    else score -= 10;
-  }
-  return score;
+function buildPlainResult(cand) {
+  if (typeof cand?.plainLyrics !== 'string' || !cand.plainLyrics.trim()) return null;
+  return {
+    synced: false,
+    type: 'plain',
+    lyrics: cand.plainLyrics.trim(),
+    source: 'lrclib',
+  };
 }
 
 function candidateToResult(cand) {
-  if (typeof cand?.syncedLyrics === 'string' && cand.syncedLyrics.trim()) {
-    const lrc = filterSyncedLrc(cand.syncedLyrics);
-    if (lrc) {
-      const out = {
-        synced: true,
-        type: lrc.enhancedLyrics ? 'syllable' : 'line',
-        lyrics: lrc.lyrics,
-        source: 'lrclib',
-      };
-      if (lrc.enhancedLyrics) out.enhancedLyrics = lrc.enhancedLyrics;
-      return out;
-    }
+  return buildSyncedResult(cand) || buildPlainResult(cand);
+}
+
+function isBetterScoredEntry(next, current) {
+  if (!current) return true;
+  if (next.score !== current.score) return next.score > current.score;
+  const nextDelta = next.durationDeltaMs ?? Infinity;
+  const curDelta = current.durationDeltaMs ?? Infinity;
+  return nextDelta < curDelta;
+}
+
+function shouldEarlyExitSynced(entry) {
+  if (!entry?.result?.synced) return false;
+  if (entry.titleKind === 'exact' && entry.durationCompatible) return true;
+  if (entry.titleKind === 'decorated' && entry.durationDeltaMs !== null && entry.durationDeltaMs <= DECORATED_MAX_DURATION_DIFF_MS) {
+    return true;
   }
-  if (typeof cand?.plainLyrics === 'string' && cand.plainLyrics.trim()) {
-    return {
-      synced: false,
-      type: 'plain',
-      lyrics: cand.plainLyrics.trim(),
-      source: 'lrclib',
-    };
-  }
-  return null;
+  return false;
 }
 
 /**
- * Fetch lyrics from LRCLIB using exact match first, followed by multi-tiered search fallback
- * with plasma-lrc cleaning heuristics.
+ * Fetch lyrics from LRCLIB using prioritized multi-variant /api/get and /api/search attempts
+ * with strict identity, version, and duration validation.
  */
-export async function fetchLrclibLyrics({ title, artist, album, duration }, opts = {}) {
-  const rawTitle = tidy(title);
-  const rawArtist = tidy(artist);
+export async function fetchLrclibLyrics(meta, opts = {}) {
+  const rawTitle = tidy(meta?.title);
   if (!rawTitle) return null;
 
-  const totalTimeout = Math.max(1000, Number(opts.timeoutMs) || FETCH_TIMEOUT_MS);
-  const fetchOpts = {
-    timeoutMs: totalTimeout,
-    fetchImpl: opts.fetchImpl || globalThis.fetch,
-    deadline: Date.now() + Math.max(totalTimeout, 6000),
-  };
-  const target = prepareTrackMeta({ title: rawTitle, artist: rawArtist, album, duration });
+  const totalTimeout = Math.max(1000, Number(opts.timeoutMs) || DEFAULT_LRCLIB_TIMEOUT_MS);
+  const deadline = Date.now() + totalTimeout;
+  const fetchImpl = opts.fetchImpl || globalThis.fetch;
 
-  const splitted = splitTrackArtistAndTitle(rawArtist, rawTitle);
-  const baseTitle = splitted.title;
-  const baseArtist = splitted.artist;
+  const target = prepareTrackMeta(meta);
+  if (!tidy(target.expectedTitle || target.title)) return null;
 
-  const cleanedTitle = cleanTrackTitle(baseTitle);
-  const cleanedArtist = cleanTrackArtist(baseArtist);
-  const primaryArtist = extractPrimaryArtist(baseArtist);
+  const variants = buildLrclibVariants(meta);
+  const attempts = buildLrclibAttempts(variants);
+  if (attempts.length === 0) return null;
 
-  // 1. Try exact match (/api/get) with cleaned parameters
-  const getParams = [];
-  if (cleanedTitle && cleanedArtist) {
-    getParams.push({ t: cleanedTitle, a: cleanedArtist });
-  }
-  if (cleanedTitle && primaryArtist && primaryArtist !== cleanedArtist) {
-    getParams.push({ t: cleanedTitle, a: primaryArtist });
-  }
-  if (baseTitle !== cleanedTitle || baseArtist !== cleanedArtist) {
-    getParams.push({ t: baseTitle, a: baseArtist });
-  }
+  const seenIds = new Set();
+  let bestSynced = null;
+  let bestPlain = null;
 
-  let plainFallback = null;
-  for (const { t, a } of getParams) {
-    if (Date.now() >= fetchOpts.deadline) break;
-    let url = `https://lrclib.net/api/get?track_name=${encodeURIComponent(t)}&artist_name=${encodeURIComponent(a)}`;
-    if (duration && duration > 0) {
-      url += `&duration=${Math.round(duration)}`;
+  for (let i = 0; i < attempts.length; i++) {
+    if (i > 0) {
+      const remainingBeforeGap = deadline - Date.now();
+      if (remainingBeforeGap - MIN_REQUEST_GAP_MS < MIN_ATTEMPT_BUDGET_MS) break;
+      await sleepMs(MIN_REQUEST_GAP_MS);
     }
-    const data = await fetchJsonSafe(url, fetchOpts);
-    if (data) {
-      const res = candidateToResult(data);
-      if (res) {
-        if (res.synced) return res;
-        if (!plainFallback) plainFallback = res;
+
+    const remaining = deadline - Date.now();
+    if (remaining < MIN_ATTEMPT_BUDGET_MS) break;
+
+    const attempt = attempts[i];
+    const url = `${LRCLIB_API_BASE}/${attempt.kind}?${attempt.params.toString()}`;
+    const perRequestTimeout = Math.max(PER_REQUEST_MIN_TIMEOUT_MS, Math.min(PER_REQUEST_MAX_TIMEOUT_MS, remaining));
+    const response = await fetchLrclibJson(url, { timeoutMs: perRequestTimeout, fetchImpl });
+
+    if (response.status === 'not_found' || response.status === 'http_error') {
+      continue;
+    }
+    if (response.status === 'rate_limited' || response.status === 'unavailable') {
+      break;
+    }
+
+    const items = attempt.kind === 'get'
+      ? (response.data && typeof response.data === 'object' && !Array.isArray(response.data) ? [response.data] : [])
+      : (Array.isArray(response.data) ? response.data : []);
+
+    for (const item of items) {
+      if (!item || typeof item !== 'object') continue;
+      const rawIdKey = item.id !== undefined && item.id !== null ? String(item.id).trim() : '';
+      const hasAnyLyrics = (typeof item.syncedLyrics === 'string' && item.syncedLyrics.trim().length > 0)
+        || (typeof item.plainLyrics === 'string' && item.plainLyrics.trim().length > 0);
+      if (!hasAnyLyrics) continue;
+      if (!rawIdKey && attempt.kind !== 'get') continue;
+      if (rawIdKey) {
+        if (seenIds.has(rawIdKey)) continue;
+        seenIds.add(rawIdKey);
       }
-    }
-  }
 
-  // 2. Multi-tier search fallback (/api/search)
-  const searchQueries = [];
+      const evaluated = evaluateLrclibCandidate(target, item, {
+        allowOmittedExactFields: attempt.kind === 'get',
+      });
+      if (!evaluated.valid) continue;
 
-  // Tier 1: Search by clean title + clean artist
-  if (cleanedTitle && cleanedArtist) {
-    searchQueries.push(`track_name=${encodeURIComponent(cleanedTitle)}&artist_name=${encodeURIComponent(cleanedArtist)}`);
-  }
+      const syncedResult = buildSyncedResult(item);
+      if (syncedResult) {
+        const entry = {
+          result: syncedResult,
+          score: evaluated.score,
+          titleKind: evaluated.titleKind,
+          durationDeltaMs: evaluated.durationDeltaMs,
+          durationCompatible: evaluated.durationCompatible,
+        };
+        if (isBetterScoredEntry(entry, bestSynced)) {
+          bestSynced = entry;
+        }
+        continue;
+      }
 
-  // Tier 2: Search by clean title + primary artist
-  if (cleanedTitle && primaryArtist && primaryArtist !== cleanedArtist) {
-    searchQueries.push(`track_name=${encodeURIComponent(cleanedTitle)}&artist_name=${encodeURIComponent(primaryArtist)}`);
-  }
-
-  // Tier 3: Search by clean title + full raw artist
-  if (cleanedTitle && rawArtist && rawArtist !== cleanedArtist && rawArtist !== primaryArtist) {
-    searchQueries.push(`track_name=${encodeURIComponent(cleanedTitle)}&artist_name=${encodeURIComponent(rawArtist)}`);
-  }
-
-  // Tier 4: Fuzzy query search ?q=cleanTitle primaryArtist
-  if (cleanedTitle && primaryArtist) {
-    searchQueries.push(`q=${encodeURIComponent(cleanedTitle + ' ' + primaryArtist)}`);
-  }
-
-  // Tier 5: Raw fallback query search ?q=rawTitle rawArtist
-  if (baseTitle && baseArtist && (baseTitle !== cleanedTitle || baseArtist !== primaryArtist)) {
-    searchQueries.push(`q=${encodeURIComponent(baseTitle + ' ' + baseArtist)}`);
-  }
-
-  let bestCandidate = null;
-  let bestScore = -1;
-
-  for (const queryStr of searchQueries) {
-    if (Date.now() >= fetchOpts.deadline) break;
-    const list = await fetchJsonSafe(`https://lrclib.net/api/search?${queryStr}`, fetchOpts);
-    if (Array.isArray(list) && list.length > 0) {
-      for (const item of list) {
-        const score = scoreSearchMatch(item, target);
-        if (score > bestScore) {
-          bestScore = score;
-          bestCandidate = item;
-          // If we found a synced match with duration match <= 2s, it's virtually perfect
-          if (score >= 85) {
-            break;
-          }
+      const plainResult = buildPlainResult(item);
+      if (plainResult) {
+        const plainScore = evaluated.hasSynced ? evaluated.score - 30 : evaluated.score;
+        const entry = {
+          result: plainResult,
+          score: plainScore,
+          titleKind: evaluated.titleKind,
+          durationDeltaMs: evaluated.durationDeltaMs,
+          durationCompatible: evaluated.durationCompatible,
+        };
+        if (isBetterScoredEntry(entry, bestPlain)) {
+          bestPlain = entry;
         }
       }
-      if (bestCandidate && bestScore >= 70) {
-        break;
-      }
+    }
+
+    if (shouldEarlyExitSynced(bestSynced)) {
+      break;
     }
   }
 
-  if (bestCandidate) {
-    const res = candidateToResult(bestCandidate);
-    if (res && (res.synced || !plainFallback)) return res;
-  }
-
-  return plainFallback;
+  return bestSynced?.result || bestPlain?.result || null;
 }
 
-export async function searchLrclibCandidates({ title, artist }, opts = {}) {
-  const rawTitle = tidy(title);
-  const rawArtist = tidy(artist);
+export async function searchLrclibCandidates(meta, opts = {}) {
+  const rawTitle = tidy(meta?.title);
   if (!rawTitle) return [];
 
-  const splitted = splitTrackArtistAndTitle(rawArtist, rawTitle);
-  const cleanedTitle = cleanTrackTitle(splitted.title) || splitted.title;
-  const primaryArtist = extractPrimaryArtist(splitted.artist);
-  const q = `${cleanedTitle} ${primaryArtist}`.trim();
-  if (!q) return [];
+  const totalTimeout = Math.max(1000, Number(opts.timeoutMs) || DEFAULT_LRCLIB_TIMEOUT_MS);
+  const deadline = Date.now() + totalTimeout;
+  const fetchImpl = opts.fetchImpl || globalThis.fetch;
 
-  const list = await fetchJsonSafe(`https://lrclib.net/api/search?q=${encodeURIComponent(q)}`, opts);
-  if (!Array.isArray(list)) return [];
-  const out = [];
-  for (const item of list.slice(0, 10)) {
-    const id = String(item?.id || '').trim();
-    if (!/^\d+$/.test(id)) continue;
-    if (!item.syncedLyrics && !item.plainLyrics) continue;
-    out.push({
-      id,
-      providerId: 'lrclib',
-      sourceName: 'LRCLIB',
-      title: String(item.trackName || item.name || '').trim(),
-      artist: String(item.artistName || '').trim(),
-      durationSec: Number(item.duration || 0) > 0 ? Math.round(Number(item.duration)) : 0,
-      syncType: item.syncedLyrics ? 'line' : 'plain',
-    });
+  const target = prepareTrackMeta(meta);
+  const variants = buildLrclibVariants(meta);
+  const attempts = buildLrclibAttempts(variants, {
+    maxAttempts: MAX_LRCLIB_MANUAL_ATTEMPTS,
+    searchOnly: true,
+  });
+  if (attempts.length === 0) return [];
+
+  const seenIds = new Set();
+  const collected = [];
+
+  for (let i = 0; i < attempts.length; i++) {
+    if (i > 0) {
+      const remainingBeforeGap = deadline - Date.now();
+      if (remainingBeforeGap - MIN_REQUEST_GAP_MS < MIN_ATTEMPT_BUDGET_MS) break;
+      await sleepMs(MIN_REQUEST_GAP_MS);
+    }
+
+    const remaining = deadline - Date.now();
+    if (remaining < MIN_ATTEMPT_BUDGET_MS) break;
+
+    const attempt = attempts[i];
+    const url = `${LRCLIB_API_BASE}/${attempt.kind}?${attempt.params.toString()}`;
+    const perRequestTimeout = Math.max(PER_REQUEST_MIN_TIMEOUT_MS, Math.min(PER_REQUEST_MAX_TIMEOUT_MS, remaining));
+    const response = await fetchLrclibJson(url, { timeoutMs: perRequestTimeout, fetchImpl });
+
+    if (response.status === 'not_found' || response.status === 'http_error') {
+      continue;
+    }
+    if (response.status === 'rate_limited' || response.status === 'unavailable') {
+      break;
+    }
+
+    if (!Array.isArray(response.data)) continue;
+    for (const item of response.data) {
+      const id = String(item?.id ?? '').trim();
+      if (!/^\d+$/.test(id)) continue;
+      if (seenIds.has(id)) continue;
+      const hasSynced = typeof item.syncedLyrics === 'string' && item.syncedLyrics.trim().length > 0;
+      const hasPlain = typeof item.plainLyrics === 'string' && item.plainLyrics.trim().length > 0;
+      if (!hasSynced && !hasPlain) continue;
+      seenIds.add(id);
+
+      const evaluated = evaluateLrclibCandidate(target, item);
+      collected.push({
+        candidate: {
+          id,
+          providerId: 'lrclib',
+          sourceName: 'LRCLIB',
+          title: String(item.trackName || item.name || '').trim(),
+          artist: String(item.artistName || '').trim(),
+          durationSec: Number(item.duration || 0) > 0 ? Math.round(Number(item.duration)) : 0,
+          syncType: hasSynced ? 'line' : 'plain',
+        },
+        evaluated,
+        order: collected.length,
+      });
+    }
   }
-  return out;
+
+  collected.sort((a, b) => {
+    if (a.evaluated.valid !== b.evaluated.valid) {
+      return a.evaluated.valid ? -1 : 1;
+    }
+    if (a.evaluated.valid && b.evaluated.valid) {
+      if (b.evaluated.score !== a.evaluated.score) {
+        return b.evaluated.score - a.evaluated.score;
+      }
+      const aDelta = a.evaluated.durationDeltaMs ?? Infinity;
+      const bDelta = b.evaluated.durationDeltaMs ?? Infinity;
+      if (aDelta !== bDelta) return aDelta - bDelta;
+    }
+    return a.order - b.order;
+  });
+
+  return collected.slice(0, MAX_MANUAL_CANDIDATES).map((entry) => entry.candidate);
 }
 
 export async function fetchLrclibCandidate(candidateId, _meta, opts = {}) {
   const id = String(candidateId || '').trim();
   if (!/^\d+$/.test(id)) return null;
-  const data = await fetchJsonSafe(`https://lrclib.net/api/get/${encodeURIComponent(id)}`, opts);
-  if (!data) return null;
-  return candidateToResult(data);
+  const fetchImpl = opts.fetchImpl || globalThis.fetch;
+  const timeoutMs = Number(opts.timeoutMs) || PER_REQUEST_MAX_TIMEOUT_MS;
+  const response = await fetchLrclibJson(`${LRCLIB_API_BASE}/get/${encodeURIComponent(id)}`, {
+    timeoutMs,
+    fetchImpl,
+  });
+  if (response.status !== 'ok' || !response.data || typeof response.data !== 'object') return null;
+  return candidateToResult(response.data);
 }

@@ -109,6 +109,7 @@ export function PlayerProvider({ children, userId = 'local' }) {
   const getTargetVolume = useCallback(() => (mutedRef.current ? 0 : volumeRef.current), []);
   const readLivePosition = useCallback(() => {
     const el = audioRef.current;
+    if (el?.ended) return 0;
     if (el && ((el.readyState || 0) > 0 || el.currentTime > 0) && Number.isFinite(el.currentTime) && el.currentTime >= 0) {
       return (streamOffsetRef.current || 0) + el.currentTime;
     }
@@ -642,6 +643,7 @@ export function PlayerProvider({ children, userId = 'local' }) {
     if (!currentTrack) return;
     const pos = readLivePosition();
     if (pos > PREV_RESTART_THRESHOLD_SEC) {
+      resetListening();
       seek(0, { immediate: true });
       return;
     }
@@ -1307,8 +1309,14 @@ export function PlayerProvider({ children, userId = 'local' }) {
         setPlaybackKey((k) => k + 1);
       } else {
         playRequestIdRef.current += 1;
+        resumeAfterSrcChangeRef.current = null;
+        setStreamOffset(0);
         setIsPlaying(false);
+        currentTimeRef.current = 0;
         setCurrentTime(0);
+        try {
+          if (el && Number.isFinite(el.duration) && el.duration > 0) el.currentTime = 0;
+        } catch {}
       }
     };
 

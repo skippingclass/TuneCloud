@@ -1,11 +1,11 @@
 import {
-  cleanTrackTitle,
   fetchLrclibCandidate,
   fetchLrclibLyrics,
   readEmbeddedLyrics,
   readLocalLyricsAsync,
   searchLrclibCandidates,
 } from '../lyrics.js';
+import { cleanTrackTitle } from './trackname.js';
 import {
   fetchLrcRedCandidate,
   fetchLrcRedLyrics,

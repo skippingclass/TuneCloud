@@ -12,6 +12,10 @@ import {
   saveUserLyricsSources,
 } from '../lyrics-settings.js';
 import {
+  LYRICS_METADATA_KEY_SQL,
+  loadTrackMetaForLyrics,
+} from '../lyrics-cache.js';
+import {
   fetchCandidateFromProvider,
   resolveLyricsFromPipeline,
   searchAllCandidates,
@@ -1185,21 +1189,6 @@ export default async function trackRoutes(fastify) {
     return out;
   }
 
-  async function loadTrackMetaForLyrics(trackId) {
-    const { rows } = await query(
-      `SELECT t.file_path, t.title, t.file_name, t.duration,
-              COALESCE(t.track_artist_credit, a.name) as artist, al.title as album,
-              md5(jsonb_build_array(t.file_path,t.title,t.file_name,t.duration,
-                COALESCE(t.track_artist_credit,a.name),al.title,t.content_hash)::text) AS lyrics_key
-       FROM tracks t
-       LEFT JOIN artists a ON t.artist_id = a.id
-       LEFT JOIN albums al ON t.album_id = al.id
-       WHERE t.id = $1`,
-      [trackId]
-    );
-    return rows[0] || null;
-  }
-
   function buildLyricsStorageFields(result) {
     const enhancedValue =
       typeof result.enhancedLyrics === 'string'
@@ -1462,14 +1451,11 @@ export default async function trackRoutes(fastify) {
       trackLyricsKey = effectiveLyricsCacheKey(trackRow.lyrics_key, userSources);
 
       const cacheRes = await query(
-        `SELECT synced, type, lyrics, enhanced_lyrics, source, provider_meta, offset_ms, manual_override, metadata_key, updated_at
+        `SELECT synced, type, lyrics, enhanced_lyrics, source, provider_meta, manual_override, metadata_key, updated_at
          FROM track_lyrics WHERE track_id = $1`,
         [trackId]
       );
       let existingRow = cacheRes.rows[0] || null;
-      if (!userRow && existingRow?.offset_ms) {
-        userOffsetMs = Number(existingRow.offset_ms || 0) || 0;
-      }
 
       let cachedRow = existingRow && existingRow.metadata_key === trackLyricsKey ? existingRow : null;
       if (cachedRow?.source === 'spicy_lyrics' && isSpicyLyricsCacheExpired(cachedRow.updated_at)) {
@@ -1574,8 +1560,7 @@ export default async function trackRoutes(fastify) {
          LEFT JOIN artists a ON t.artist_id = a.id
          LEFT JOIN albums al ON t.album_id = al.id
          WHERE t.id = $1
-           AND ($9::text IS NULL OR md5(jsonb_build_array(t.file_path,t.title,t.file_name,t.duration,
-             COALESCE(t.track_artist_credit,a.name),al.title,t.content_hash)::text) = $9)
+           AND ($9::text IS NULL OR ${LYRICS_METADATA_KEY_SQL} = $9)
          ON CONFLICT (track_id) DO UPDATE SET
            synced = EXCLUDED.synced,
            type = EXCLUDED.type,
@@ -1584,6 +1569,7 @@ export default async function trackRoutes(fastify) {
            source = EXCLUDED.source,
            provider_meta = EXCLUDED.provider_meta,
            metadata_key = EXCLUDED.metadata_key,
+           offset_ms = 0,
            manual_override = FALSE,
            updated_at = NOW()`,
         [
