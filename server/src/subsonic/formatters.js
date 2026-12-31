@@ -234,12 +234,12 @@ export const ARTIST_SELECT = `
          COUNT(DISTINCT al.id)::int AS album_count,
          MIN(al.id) FILTER (WHERE al.cover_path IS NOT NULL) AS sample_album_id
   FROM artists a
-  LEFT JOIN albums al ON (al.artist_id = a.id OR EXISTS (SELECT 1 FROM track_credits c JOIN tracks member ON member.id=c.track_id WHERE c.artist_id=a.id AND member.album_id=al.id AND member.missing_since IS NULL)) AND EXISTS (SELECT 1 FROM tracks t WHERE t.album_id = al.id AND t.missing_since IS NULL)`;
+  LEFT JOIN albums al ON (al.artist_id = a.id OR EXISTS (SELECT 1 FROM track_credits c JOIN tracks member ON member.id=c.track_id WHERE c.artist_id=a.id AND c.role IN ('artist', 'albumartist') AND member.album_id=al.id AND member.missing_since IS NULL)) AND EXISTS (SELECT 1 FROM tracks t WHERE t.album_id = al.id AND t.missing_since IS NULL)`;
 
 export function artistSelectSql(userId = null) {
   const availFilter = `(
     EXISTS (SELECT 1 FROM tracks t WHERE t.artist_id = a.id AND t.missing_since IS NULL)
-    OR EXISTS (SELECT 1 FROM track_credits c JOIN tracks t ON t.id=c.track_id WHERE c.artist_id=a.id AND t.missing_since IS NULL)
+    OR EXISTS (SELECT 1 FROM track_credits c JOIN tracks t ON t.id=c.track_id WHERE c.artist_id=a.id AND c.role IN ('artist', 'albumartist') AND t.missing_since IS NULL)
     OR EXISTS (SELECT 1 FROM albums al2 WHERE al2.artist_id = a.id AND EXISTS (SELECT 1 FROM tracks t WHERE t.album_id = al2.id AND t.missing_since IS NULL))
   )`;
   if (!userId) return `${ARTIST_SELECT} WHERE ${availFilter} GROUP BY a.id, a.name ORDER BY a.name ASC`;
@@ -251,7 +251,7 @@ export function artistSelectSql(userId = null) {
            sar.created_at AS starred_at,
            ur.rating AS user_rating
     FROM artists a
-    LEFT JOIN albums al ON (al.artist_id = a.id OR EXISTS (SELECT 1 FROM track_credits c JOIN tracks member ON member.id=c.track_id WHERE c.artist_id=a.id AND member.album_id=al.id AND member.missing_since IS NULL)) AND EXISTS (SELECT 1 FROM tracks t WHERE t.album_id = al.id AND t.missing_since IS NULL)
+    LEFT JOIN albums al ON (al.artist_id = a.id OR EXISTS (SELECT 1 FROM track_credits c JOIN tracks member ON member.id=c.track_id WHERE c.artist_id=a.id AND c.role IN ('artist', 'albumartist') AND member.album_id=al.id AND member.missing_since IS NULL)) AND EXISTS (SELECT 1 FROM tracks t WHERE t.album_id = al.id AND t.missing_since IS NULL)
     LEFT JOIN user_starred_artists sar ON sar.artist_id = a.id AND sar.user_id = ${uid}
     LEFT JOIN user_ratings ur ON ur.entity_type = 'artist' AND ur.entity_id = a.id AND ur.user_id = ${uid}
     WHERE ${availFilter}

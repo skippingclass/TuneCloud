@@ -143,6 +143,9 @@ test('OpenSubsonic sync, artwork, edition identity and complete tag metadata', {
       for (const artist of song.artists) assert.equal((await query('SELECT name FROM artists WHERE id=$1', [artist.id])).rows[0].name, artist.name);
       assert.equal((await sub('getArtist', { id: song.artists[0].id })).artist.musicBrainzId, '6d7d6c55-bd3e-4382-8c21-0a665022f114');
       const indexed = (await sub('getArtists')).artists.index.flatMap(i => i.artist);
+      assert.ok(!indexed.some(a => a.name === 'Composer'), 'composer-only credits must not appear in getArtists');
+      const searchedComposer = (await sub('search3', { query: 'Composer', artistCount: '10', albumCount: '0', songCount: '0' })).searchResult3.artist || [];
+      assert.ok(!searchedComposer.some(a => a.name === 'Composer'), 'composer-only credits must not appear in search3 artists');
       const guest = indexed.find(a => a.id === song.artists[1].id);
       assert.ok(guest.albumCount > 0);
       assert.equal(guest.coverArt, `ar-${guest.id}`);

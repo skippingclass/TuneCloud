@@ -703,7 +703,7 @@ export default async function subsonicRoutes(fastify) {
     const artist = artistRes.rows[0];
     if (!artist) return notFound(reply, req, 'Artist');
 
-    const albumSql = `${albumSelectSql(req.subsonicUser.id)} WHERE (al.artist_id = $1 OR EXISTS (SELECT 1 FROM tracks tr JOIN track_credits c ON c.track_id=tr.id WHERE tr.album_id=al.id AND c.artist_id=$1 AND tr.missing_since IS NULL)) AND EXISTS (SELECT 1 FROM tracks tr WHERE tr.album_id = al.id AND tr.missing_since IS NULL) ${ALBUM_GROUP}, sa.created_at, ur.rating
+    const albumSql = `${albumSelectSql(req.subsonicUser.id)} WHERE (al.artist_id = $1 OR EXISTS (SELECT 1 FROM tracks tr JOIN track_credits c ON c.track_id=tr.id WHERE tr.album_id=al.id AND c.artist_id=$1 AND c.role IN ('artist', 'albumartist') AND tr.missing_since IS NULL)) AND EXISTS (SELECT 1 FROM tracks tr WHERE tr.album_id = al.id AND tr.missing_since IS NULL) ${ALBUM_GROUP}, sa.created_at, ur.rating
        ORDER BY al.year DESC NULLS LAST, al.title ASC`;
     const { rows } = await query(albumSql, [id]);
     const albums = rows.map(formatAlbum);
@@ -1126,7 +1126,7 @@ export default async function subsonicRoutes(fastify) {
               ur.rating AS user_rating
        FROM user_starred_artists sa
        JOIN artists a ON a.id = sa.artist_id
-       LEFT JOIN albums al ON (al.artist_id = a.id OR EXISTS (SELECT 1 FROM track_credits c JOIN tracks member ON member.id=c.track_id WHERE c.artist_id=a.id AND member.album_id=al.id AND member.missing_since IS NULL)) AND EXISTS (SELECT 1 FROM tracks tr WHERE tr.album_id = al.id AND tr.missing_since IS NULL)
+       LEFT JOIN albums al ON (al.artist_id = a.id OR EXISTS (SELECT 1 FROM track_credits c JOIN tracks member ON member.id=c.track_id WHERE c.artist_id=a.id AND c.role IN ('artist', 'albumartist') AND member.album_id=al.id AND member.missing_since IS NULL)) AND EXISTS (SELECT 1 FROM tracks tr WHERE tr.album_id = al.id AND tr.missing_since IS NULL)
        LEFT JOIN user_ratings ur ON ur.entity_type = 'artist' AND ur.entity_id = a.id AND ur.user_id = $1
        WHERE sa.user_id = $1
        GROUP BY a.id, a.name, sa.created_at, ur.rating
@@ -1193,13 +1193,13 @@ export default async function subsonicRoutes(fastify) {
                   sa.created_at AS starred_at,
                   ur.rating AS user_rating
            FROM artists a
-           LEFT JOIN albums al ON (al.artist_id = a.id OR EXISTS (SELECT 1 FROM track_credits c JOIN tracks member ON member.id=c.track_id WHERE c.artist_id=a.id AND member.album_id=al.id AND member.missing_since IS NULL)) AND EXISTS (SELECT 1 FROM tracks tr WHERE tr.album_id = al.id AND tr.missing_since IS NULL)
+           LEFT JOIN albums al ON (al.artist_id = a.id OR EXISTS (SELECT 1 FROM track_credits c JOIN tracks member ON member.id=c.track_id WHERE c.artist_id=a.id AND c.role IN ('artist', 'albumartist') AND member.album_id=al.id AND member.missing_since IS NULL)) AND EXISTS (SELECT 1 FROM tracks tr WHERE tr.album_id = al.id AND tr.missing_since IS NULL)
            LEFT JOIN user_starred_artists sa ON sa.artist_id = a.id AND sa.user_id = $1
            LEFT JOIN user_ratings ur ON ur.entity_type = 'artist' AND ur.entity_id = a.id AND ur.user_id = $1
            WHERE ${artistWhere}
              AND (
                EXISTS (SELECT 1 FROM tracks tr WHERE tr.artist_id = a.id AND tr.missing_since IS NULL)
-               OR EXISTS (SELECT 1 FROM track_credits c JOIN tracks tr ON tr.id=c.track_id WHERE c.artist_id=a.id AND tr.missing_since IS NULL)
+               OR EXISTS (SELECT 1 FROM track_credits c JOIN tracks tr ON tr.id=c.track_id WHERE c.artist_id=a.id AND c.role IN ('artist', 'albumartist') AND tr.missing_since IS NULL)
                OR EXISTS (SELECT 1 FROM albums al2 WHERE al2.artist_id = a.id AND EXISTS (SELECT 1 FROM tracks tr WHERE tr.album_id = al2.id AND tr.missing_since IS NULL))
              )
            GROUP BY a.id, a.name, sa.created_at, ur.rating
