@@ -413,3 +413,46 @@ test('BUG-10: openTranscodeCache serves full bytes after disk unlink and closes 
     await app.close();
   }
 });
+
+test('backpressured live transcode drains after fast ffmpeg exit and never leaks concurrency slots', { skip: !caps.enabled }, async () => {
+  const plan = {
+    transcode: true,
+    profile: TRANSCODE_PROFILES.opus,
+    bitrate: 192,
+    timeOffset: 0,
+    estimateContentLength: false,
+  };
+
+  // Run 4 sequential slow-consumer live transcodes (> TRANSCODE_MAX_CONCURRENCY = 2).
+  // Previously, pausing output while ffmpeg finished and exited left child.stdout paused forever,
+  // stalling playback mid-track and permanently leaking activeJobs slots.
+  for (let i = 0; i < 4; i++) {
+    const { stream } = await createLiveTranscodeStream(SAMPLE_OPUS_30S, plan, { cacheKey: null });
+    // Let ffmpeg fill the 16KB PassThrough buffer and exit before we start reading slowly.
+    await new Promise((r) => setTimeout(r, 250));
+    const chunks = [];
+    for await (const chunk of stream) {
+      chunks.push(chunk);
+    }
+    const buf = Buffer.concat(chunks);
+    assert.ok(buf.length > 16 * 1024, `Slow-consumer stream #${i + 1} should drain full audio (${buf.length} bytes)`);
+  }
+
+  // Also verify aborting backpressured streams releases slots so subsequent streams never deadlock.
+  for (let i = 0; i < 4; i++) {
+    const controller = new AbortController();
+    const { stream } = await createLiveTranscodeStream(SAMPLE_OPUS_30S, plan, {
+      cacheKey: null,
+      signal: controller.signal,
+    });
+    stream.on('error', () => {});
+    await new Promise((r) => setTimeout(r, 150));
+    controller.abort();
+  }
+
+  // A final stream must acquire a slot immediately and complete cleanly.
+  const finalLive = await createLiveTranscodeStream(SAMPLE_OPUS_30S, plan, { cacheKey: null });
+  const finalBuf = await collectStream(finalLive.stream);
+  assert.ok(finalBuf.length > 1000, 'Stream after aborted backpressured jobs must succeed without deadlock');
+  assert.equal(getActiveTranscodeProcessCount(), 0);
+});

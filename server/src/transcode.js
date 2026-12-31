@@ -663,7 +663,11 @@ function createCacheOnlyJob(filePath, cacheKey, plan) {
   const abortJob = () => {
     if (jobController.signal.aborted) return;
     jobController.abort();
-    if (runningChild) killChildSafely(runningChild);
+    if (runningChild) {
+      killChildSafely(runningChild);
+      runningChild.stdout?.destroy();
+      runningChild.stderr?.destroy();
+    }
     if (runningFileOut && !runningFileOut.destroyed) runningFileOut.destroy();
     fs.promises.unlink(partPath).catch(() => {});
   };
@@ -861,6 +865,10 @@ export async function createLiveTranscodeStream(filePath, plan, { cacheKey = nul
     if (clientAborted) return;
     clientAborted = true;
     killChildSafely(child);
+    // Destroy stdio pipes so a backpressured/paused stdout cannot prevent child 'close' from firing
+    // and leaking the concurrency slot after ffmpeg has already exited.
+    child.stdout?.destroy();
+    child.stderr?.destroy();
     if (fileOut && !fileOut.destroyed) {
       fileOut.destroy();
     }
@@ -869,6 +877,11 @@ export async function createLiveTranscodeStream(filePath, plan, { cacheKey = nul
     }
     settleCacheJob(null);
     if (!output.destroyed) output.destroy();
+    if (child.exitCode !== null || child.signalCode !== null) {
+      activeChildren.delete(child);
+      signal?.removeEventListener('abort', abort);
+      releaseOnce();
+    }
   };
 
   if (signal) {
@@ -891,7 +904,11 @@ export async function createLiveTranscodeStream(filePath, plan, { cacheKey = nul
       if (!output.write(chunk)) {
         child.stdout.pause();
         output.once('drain', () => {
-          if (!clientAborted && child.exitCode === null) child.stdout.resume();
+          // Resume even if ffmpeg already exited (exitCode === 0): the OS pipe still holds
+          // buffered audio that must be drained to EOF so the track finishes and 'close' fires.
+          if (!clientAborted && !output.destroyed && !child.stdout.destroyed) {
+            child.stdout.resume();
+          }
         });
       }
     }
@@ -947,7 +964,7 @@ export async function createLiveTranscodeStream(filePath, plan, { cacheKey = nul
   });
 
   output.on('close', () => {
-    if (child.exitCode === null) {
+    if (!output.writableEnded) {
       abort();
     }
   });
