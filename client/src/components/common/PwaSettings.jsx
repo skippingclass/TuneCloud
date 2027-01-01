@@ -3,6 +3,9 @@ import { Download, Check, RefreshCw, Smartphone } from 'lucide-react';
 import { getPwaController } from '../../pwa.js';
 
 export function PwaSettings() {
+  if (typeof window !== 'undefined' && window.tunecloudDesktop?.isDesktop) {
+    return null;
+  }
   const pwa = getPwaController();
   const state = useSyncExternalStore(pwa.subscribe, pwa.getSnapshot);
   const ios = /iPad|iPhone|iPod/.test(navigator.userAgent) ||
