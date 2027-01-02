@@ -321,6 +321,8 @@ export default async function trackRoutes(fastify) {
       sortClause = 'al.year DESC NULLS LAST, al.title ASC, al.id ASC';
     } else if (sort === 'year_asc' || (sort === 'year' && sortDir === 'ASC')) {
       sortClause = 'al.year ASC NULLS LAST, al.title ASC, al.id ASC';
+    } else if (sort === 'track_count') {
+      sortClause = `COALESCE(ts.track_count, 0) ${descDefaultDir}, COALESCE(ts.duration, 0) ${descDefaultDir}, al.title ASC, al.id ASC`;
     } else if (sort === 'duration') {
       sortClause = `ts.duration ${sortDir} NULLS LAST, al.id ASC`;
     } else if (sort === 'play_count') {

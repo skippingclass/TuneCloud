@@ -137,6 +137,7 @@ export function LyricsContent({ enabled = true, compact = false, result = null, 
   const needsInitialSnapRef = useRef(false);
   const suppressSeekRef = useRef(false);
   const clearSelTimerRef = useRef(null);
+  const userScrollTimerRef = useRef(null);
   if (!clockRef.current) clockRef.current = new SpicyPlaybackClock();
 
   useLayoutEffect(() => {
@@ -156,6 +157,21 @@ export function LyricsContent({ enabled = true, compact = false, result = null, 
       clearTimeout(clearSelTimerRef.current);
       clearSelTimerRef.current = null;
     }
+    if (userScrollTimerRef.current) {
+      clearTimeout(userScrollTimerRef.current);
+      userScrollTimerRef.current = null;
+    }
+  }, []);
+
+  const markUserScrolling = useCallback(() => {
+    const el = scroll.current;
+    if (!el || !el.classList) return;
+    el.classList.add('is-user-scrolling');
+    if (userScrollTimerRef.current) clearTimeout(userScrollTimerRef.current);
+    userScrollTimerRef.current = setTimeout(() => {
+      userScrollTimerRef.current = null;
+      el.classList?.remove?.('is-user-scrolling');
+    }, 900);
   }, []);
 
   const handleLyricsMouseUp = useCallback(() => {
@@ -374,7 +390,7 @@ export function LyricsContent({ enabled = true, compact = false, result = null, 
         </div>
       ) : (
         <>
-          <div key={currentTrack?.id ?? 'none'} className="lyrics-scroll" ref={scroll} onMouseUp={handleLyricsMouseUp}>
+          <div key={currentTrack?.id ?? 'none'} className="lyrics-scroll" ref={scroll} onWheel={markUserScrolling} onTouchMove={markUserScrolling} onMouseUp={handleLyricsMouseUp}>
             {data.synced ? data.lines.map((line, index) => {
               const isActive = index === active;
               const dist = active >= 0 ? Math.min(Math.abs(index - active), 5) : 0;

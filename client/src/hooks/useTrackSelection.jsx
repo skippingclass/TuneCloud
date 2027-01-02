@@ -22,6 +22,21 @@ export function useTrackSelection(tracks, onAddToPlaylist) {
     anchor.current = null;
   }, [scope]);
 
+  // Clear casual single-row selection when clicking outside track rows, toolbar, or context menus (Spotify behavior)
+  useEffect(() => {
+    if (bulkMode || ids.size === 0 || typeof document === 'undefined') return undefined;
+    const onPointerDown = (event) => {
+      const target = event.target;
+      if (target?.closest?.('.track-row, .track-selection-bar, .track-context-menu, [role="menu"], [role="dialog"]')) {
+        return;
+      }
+      setIds(new Set());
+      anchor.current = null;
+    };
+    document.addEventListener('mousedown', onPointerDown);
+    return () => document.removeEventListener('mousedown', onPointerDown);
+  }, [bulkMode, ids.size]);
+
   const close = () => {
     setBulkMode(false);
     setIds(new Set());

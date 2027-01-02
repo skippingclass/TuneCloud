@@ -59,11 +59,6 @@ export function NowPlaying({ onGoToAlbum, onGoToArtist }) {
   return <aside className="now-playing-panel" aria-label="Now playing">
     <header className="np-panel-header">
       <div className="np-panel-heading">
-        <span className={`np-panel-eq ${isPlaying ? 'is-playing' : ''}`} aria-hidden="true">
-          <i />
-          <i />
-          <i />
-        </span>
         <h2>Now playing</h2>
       </div>
       <div className="np-panel-actions">

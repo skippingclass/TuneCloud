@@ -48,7 +48,7 @@ test('only the active occurrence is highlighted in a playlist', async () => {
   try {
     await flushAsync();
     await React.act(async () => player.playTrack(tracks[2], tracks));
-    const highlighted = view.container.findAll(el => el.tagName === 'TR' && el.className.includes('bg-accent/10'));
+    const highlighted = view.container.findAll(el => el.tagName === 'TR' && el.className.split(' ').includes('is-playing'));
     assert.equal(highlighted.length, 1);
     assert.equal(view.container.findAll(el => el.tagName === 'TR' && el.className.includes('track-row')).indexOf(highlighted[0]), 2);
   } finally { await view.unmount(); api.playlist = original; }

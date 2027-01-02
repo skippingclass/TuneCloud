@@ -339,7 +339,7 @@ test('history numbers listening events and activates only the selected repeated 
   );
   const rows = () => view.container.findAll(el => el.tagName === 'TR' && el.className.includes('track-row'));
   const numbers = () => rows().map(row => row.find(el => el.className.includes('track-number')).textContent);
-  const activeRows = () => rows().filter(row => row.className.includes('bg-accent/10'));
+  const activeRows = () => rows().filter(row => row.className.split(' ').includes('is-playing'));
   try {
     await flushAsync();
     assert.deepEqual(numbers(), ['1', '2', '3']);

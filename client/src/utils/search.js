@@ -1,5 +1,6 @@
-export const RECENT_SEARCHES_KEY = 'tunecloud-recent-searches';
-export const MAX_RECENT_SEARCHES = 8;
+export const RECENT_SEARCHES_KEY = 'tunecloud-recent-items';
+const LEGACY_RECENT_SEARCHES_KEY = 'tunecloud-recent-searches';
+export const MAX_RECENT_SEARCHES = 12;
 
 export function normalizeQuery(value) {
   return String(value || '')
@@ -68,12 +69,93 @@ export function pickTopResult(results, query) {
   return { type: best.type, item: best.item };
 }
 
+export function toRecentSearchEntry(input) {
+  if (!input || typeof input !== 'object') return null;
+
+  // Already normalized entry
+  if (
+    typeof input.key === 'string' &&
+    ['track', 'album', 'artist'].includes(input.type) &&
+    typeof input.title === 'string' &&
+    input.title.trim()
+  ) {
+    return {
+      key: input.key,
+      type: input.type,
+      id: input.id ?? null,
+      title: input.title.trim(),
+      subtitle: String(input.subtitle || '').trim(),
+      cover_path: input.cover_path || null,
+      album_id: input.album_id ?? null,
+      artist_id: input.artist_id ?? null,
+      duration: input.duration ?? null,
+      format: input.format ?? null,
+    };
+  }
+
+  const { type, item } = input;
+  if (!item || typeof item !== 'object' || !['track', 'album', 'artist'].includes(type)) {
+    return null;
+  }
+
+  if (type === 'artist') {
+    const title = String(item.name || item.title || '').trim();
+    if (!title) return null;
+    const id = item.id ?? null;
+    const key = `artist:${id != null ? id : normalizeQuery(title)}`;
+    return {
+      key,
+      type: 'artist',
+      id,
+      title,
+      subtitle: '',
+      cover_path: null,
+      album_id: null,
+      artist_id: id,
+      duration: null,
+      format: null,
+    };
+  }
+
+  if (type === 'album') {
+    const title = String(item.title || '').trim();
+    if (!title || item.id == null) return null;
+    return {
+      key: `album:${item.id}`,
+      type: 'album',
+      id: item.id,
+      title,
+      subtitle: String(item.artist || '').trim(),
+      cover_path: item.cover_path || null,
+      album_id: item.id,
+      artist_id: item.artist_id ?? null,
+      duration: item.duration ?? null,
+      format: null,
+    };
+  }
+
+  const title = String(item.title || item.file_name || '').trim();
+  if (!title || item.id == null) return null;
+  return {
+    key: `track:${item.id}`,
+    type: 'track',
+    id: item.id,
+    title,
+    subtitle: String(item.artist || '').trim(),
+    cover_path: item.cover_path || item.album_cover_path || null,
+    album_id: item.album_id ?? null,
+    artist_id: item.artist_id ?? null,
+    duration: item.duration ?? null,
+    format: item.format ?? null,
+  };
+}
+
 export function loadRecentSearches() {
   try {
     const parsed = JSON.parse(localStorage.getItem(RECENT_SEARCHES_KEY));
     if (!Array.isArray(parsed)) return [];
     return parsed
-      .map((item) => String(item || '').trim())
+      .map(toRecentSearchEntry)
       .filter(Boolean)
       .slice(0, MAX_RECENT_SEARCHES);
   } catch {
@@ -81,12 +163,12 @@ export function loadRecentSearches() {
   }
 }
 
-export function saveRecentSearch(query) {
-  const clean = String(query || '').trim();
-  if (clean.length < 2) return loadRecentSearches();
+export function saveRecentSearch(input) {
+  const entry = toRecentSearchEntry(input);
   const prev = loadRecentSearches();
-  const lower = clean.toLowerCase();
-  const next = [clean, ...prev.filter((item) => item.toLowerCase() !== lower)].slice(
+  if (!entry) return prev;
+  const targetKey = entry.key.toLowerCase();
+  const next = [entry, ...prev.filter((item) => item.key.toLowerCase() !== targetKey)].slice(
     0,
     MAX_RECENT_SEARCHES,
   );
@@ -96,9 +178,10 @@ export function saveRecentSearch(query) {
   return next;
 }
 
-export function removeRecentSearch(query) {
-  const lower = String(query || '').trim().toLowerCase();
-  const next = loadRecentSearches().filter((item) => item.toLowerCase() !== lower);
+export function removeRecentSearch(keyOrItem) {
+  const rawKey = typeof keyOrItem === 'string' ? keyOrItem : keyOrItem?.key;
+  const targetKey = String(rawKey || '').trim().toLowerCase();
+  const next = loadRecentSearches().filter((item) => item.key.toLowerCase() !== targetKey);
   try {
     localStorage.setItem(RECENT_SEARCHES_KEY, JSON.stringify(next));
   } catch {}
@@ -108,6 +191,7 @@ export function removeRecentSearch(query) {
 export function clearRecentSearches() {
   try {
     localStorage.removeItem(RECENT_SEARCHES_KEY);
+    localStorage.removeItem(LEGACY_RECENT_SEARCHES_KEY);
   } catch {}
   return [];
 }

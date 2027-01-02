@@ -428,8 +428,8 @@ test('M-18 / M-18b: useLibraryScan does not poll when logged out, and useTrackLy
 test('M-19 / L-16: AdminView invokes onSelfPasswordChanged on self password reset and clearRecentSearches wipes stored history', async () => {
   createTestDOM();
   setAuthToken('jwt-token');
-  saveRecentSearch('Pink Floyd');
-  assert.deepEqual(loadRecentSearches(), ['Pink Floyd']);
+  saveRecentSearch({ type: 'artist', item: { id: 1, name: 'Pink Floyd' } });
+  assert.equal(loadRecentSearches()[0]?.title, 'Pink Floyd');
   clearRecentSearches();
   assert.deepEqual(loadRecentSearches(), []);
 

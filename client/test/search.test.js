@@ -50,30 +50,40 @@ describe('search utilities', () => {
     assert.equal(pickTopResult(tie, 'blur')?.type, 'artist');
   });
 
-  it('recent searches dedupe case-insensitively, cap at 8, remove, and clear', () => {
+  it('recent searches store rich entities (track, album, artist), ignore raw query strings, dedupe, cap at 12, remove, and clear', () => {
     clearRecentSearches();
     assert.deepEqual(loadRecentSearches(), []);
 
-    // Ignores 1-char queries
-    saveRecentSearch('a');
+    // Ignores raw partial query strings so typing never pollutes recents
+    saveRecentSearch('pro');
+    saveRecentSearch('sorr');
     assert.deepEqual(loadRecentSearches(), []);
 
-    for (let i = 1; i <= 10; i++) {
-      saveRecentSearch(`Query ${i}`);
+    for (let i = 1; i <= 14; i++) {
+      saveRecentSearch({
+        type: 'track',
+        item: { id: i, title: `Song ${i}`, artist: `Artist ${i}`, cover_path: `c${i}.jpg` },
+      });
     }
+    saveRecentSearch({ type: 'album', item: { id: 99, title: 'MUSIC', artist: 'Playboi Carti' } });
+    saveRecentSearch({ type: 'artist', item: { id: 77, name: 'Yeat' } });
+
     const list = loadRecentSearches();
-    assert.equal(list.length, 8);
-    assert.equal(list[0], 'Query 10');
+    assert.equal(list.length, 12);
+    assert.equal(list[0].key, 'artist:77');
+    assert.equal(list[0].title, 'Yeat');
+    assert.equal(list[1].key, 'album:99');
+    assert.equal(list[1].subtitle, 'Playboi Carti');
 
     // Re-saving moves to front without duplicating
-    saveRecentSearch('query 5');
+    saveRecentSearch({ type: 'album', item: { id: 99, title: 'MUSIC', artist: 'Playboi Carti' } });
     const deduped = loadRecentSearches();
-    assert.equal(deduped.length, 8);
-    assert.equal(deduped[0], 'query 5');
-    assert.equal(deduped.filter((q) => q.toLowerCase() === 'query 5').length, 1);
+    assert.equal(deduped.length, 12);
+    assert.equal(deduped[0].key, 'album:99');
+    assert.equal(deduped.filter((r) => r.key === 'album:99').length, 1);
 
-    removeRecentSearch('Query 5');
-    assert.equal(loadRecentSearches().some((q) => q.toLowerCase() === 'query 5'), false);
+    removeRecentSearch('album:99');
+    assert.equal(loadRecentSearches().some((r) => r.key === 'album:99'), false);
 
     clearRecentSearches();
     assert.deepEqual(loadRecentSearches(), []);

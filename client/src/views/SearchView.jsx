@@ -13,7 +13,6 @@ import {
   Heart,
   MoreVertical,
   ArrowRight,
-  Clock,
   X,
   ListStart,
   ListPlus,
@@ -357,11 +356,9 @@ export function SearchView({
     [onQueryChange],
   );
 
-  const rememberQuery = useCallback((q) => {
-    const clean = String(q || '').trim();
-    if (clean.length >= 2) {
-      setRecentSearches(saveRecentSearch(clean));
-    }
+  const rememberEntity = useCallback((type, item) => {
+    if (!item) return;
+    setRecentSearches(saveRecentSearch({ type, item }));
   }, []);
 
   // Keep synced when navigated externally (e.g. clicking a genre on HomeView or Back/Forward)
@@ -463,13 +460,22 @@ export function SearchView({
     };
   }, [query, retry]);
 
-  // Gently enrich cached artist portraits for the top visible artists
+  // Gently enrich cached artist portraits for visible search artists & recent artists
   useEffect(() => {
-    const visibleArtists = results?.artists?.slice(0, ALL_ARTISTS_PREVIEW_LIMIT) || [];
+    const fromSearch = results?.artists?.slice(0, ALL_ARTISTS_PREVIEW_LIMIT) || [];
+    const fromRecents = recentSearches
+      .filter((r) => r.type === 'artist' && r.title)
+      .map((r) => ({ id: r.id, name: r.title }));
+    const visibleArtists = [...fromSearch, ...fromRecents];
     if (visibleArtists.length === 0) return;
 
     const cache = loadArtistImageCache();
-    const missing = visibleArtists.filter((a) => a?.name && !Object.hasOwn(cache, a.name));
+    const seen = new Set();
+    const missing = visibleArtists.filter((a) => {
+      if (!a?.name || seen.has(a.name) || Object.hasOwn(cache, a.name)) return false;
+      seen.add(a.name);
+      return true;
+    });
     if (missing.length === 0) return;
 
     const controller = new AbortController();
@@ -500,11 +506,11 @@ export function SearchView({
     })();
 
     return () => controller.abort();
-  }, [results]);
+  }, [results, recentSearches]);
 
   const handlePlayAlbum = useCallback(
     async (album) => {
-      rememberQuery(query);
+      rememberEntity('album', album);
       actionAbortRef.current?.abort();
       const controller = new AbortController();
       actionAbortRef.current = controller;
@@ -519,12 +525,12 @@ export function SearchView({
         toast(`Failed to play album: ${err?.message || 'Try again'}`, 'error');
       }
     },
-    [playTrack, query, rememberQuery],
+    [playTrack, rememberEntity],
   );
 
   const handlePlayArtist = useCallback(
     async (artist) => {
-      rememberQuery(query);
+      rememberEntity('artist', artist);
       actionAbortRef.current?.abort();
       const controller = new AbortController();
       actionAbortRef.current = controller;
@@ -541,32 +547,68 @@ export function SearchView({
         toast(`Failed to play artist: ${err?.message || 'Try again'}`, 'error');
       }
     },
-    [playTrack, query, rememberQuery],
+    [playTrack, rememberEntity],
   );
 
   const handleOpenAlbum = useCallback(
     (album) => {
-      rememberQuery(query);
+      rememberEntity('album', album);
       onAlbumClick?.(album);
     },
-    [onAlbumClick, query, rememberQuery],
+    [onAlbumClick, rememberEntity],
   );
 
   const handleOpenArtist = useCallback(
     (artist) => {
-      rememberQuery(query);
+      rememberEntity('artist', artist);
       onArtistClick?.(artist);
     },
-    [onArtistClick, query, rememberQuery],
+    [onArtistClick, rememberEntity],
   );
 
   const handlePlaySearchTrack = useCallback(
     (track) => {
-      rememberQuery(query);
+      rememberEntity('track', track);
       const playable = (results?.tracks || []).filter((t) => t.available !== false);
       playTrack(track, playable.length > 0 ? playable : [track]);
     },
-    [playTrack, query, rememberQuery, results],
+    [playTrack, rememberEntity, results],
+  );
+
+  const handleActivateRecent = useCallback(
+    (entry) => {
+      setRecentSearches(saveRecentSearch(entry));
+      if (entry.type === 'artist') {
+        onArtistClick?.({ id: entry.id, name: entry.title });
+        return;
+      }
+      if (entry.type === 'album') {
+        onAlbumClick?.({
+          id: entry.id,
+          title: entry.title,
+          artist: entry.subtitle,
+          cover_path: entry.cover_path,
+        });
+        return;
+      }
+      if (currentTrack?.id === entry.id) {
+        togglePlay();
+        return;
+      }
+      const trackObj = {
+        id: entry.id,
+        title: entry.title,
+        artist: entry.subtitle,
+        cover_path: entry.cover_path,
+        album_id: entry.album_id,
+        artist_id: entry.artist_id,
+        duration: entry.duration,
+        format: entry.format,
+        available: true,
+      };
+      playTrack(trackObj, [trackObj]);
+    },
+    [currentTrack?.id, onAlbumClick, onArtistClick, playTrack, togglePlay],
   );
 
   const topResult = useMemo(() => pickTopResult(results, query), [results, query]);
@@ -747,9 +789,7 @@ export function SearchView({
             value={query}
             onChange={(e) => updateQuery(e.target.value)}
             onKeyDown={(e) => {
-              if (e.key === 'Enter' && trimmedQuery) {
-                rememberQuery(trimmedQuery);
-              } else if (e.key === 'Escape' && query) {
+              if (e.key === 'Escape' && query) {
                 updateQuery('');
               }
             }}
@@ -822,41 +862,105 @@ export function SearchView({
         </div>
       </div>
 
-      {/* Empty Query State: Recent Searches + Explore Genres */}
+      {/* Empty Query State: Spotify-style Recents + Explore Genres */}
       {!trimmedQuery && (
         <div className="search-empty-hub">
           {recentSearches.length > 0 && (
-            <section>
+            <section className="search-recents-section">
               <div className="section-heading">
-                <h2>Recent searches</h2>
+                <h2>Recents</h2>
                 <button
                   type="button"
                   onClick={() => setRecentSearches(clearRecentSearches())}
                 >
-                  Clear
+                  Clear recent searches
                 </button>
               </div>
-              <div className="search-recent-list">
-                {recentSearches.map((item) => (
-                  <div key={item} className="search-recent-chip">
-                    <button
-                      type="button"
-                      onClick={() => updateQuery(item)}
-                      className="search-recent-trigger"
+              <div className="search-recents-rows">
+                {recentSearches.map((entry) => {
+                  const isArtist = entry.type === 'artist';
+                  const isAlbum = entry.type === 'album';
+                  const isTrack = entry.type === 'track';
+                  const coverSrc = isArtist
+                    ? getCachedArtistImage(entry.title, artistImages)
+                    : entry.cover_path
+                      ? api.coverUrl(entry.cover_path)
+                      : null;
+                  const isActive =
+                    (isTrack && currentTrack?.id === entry.id) ||
+                    (isAlbum &&
+                      currentTrack?.album_id != null &&
+                      String(currentTrack.album_id) === String(entry.id));
+                  const typeLabel = isArtist ? 'Artist' : isAlbum ? 'Album' : 'Song';
+                  const subtitle =
+                    !isArtist && entry.subtitle ? `${typeLabel} · ${entry.subtitle}` : typeLabel;
+
+                  return (
+                    <div
+                      key={entry.key}
+                      role="button"
+                      tabIndex={0}
+                      onClick={() => handleActivateRecent(entry)}
+                      onKeyDown={(e) => {
+                        if (e.target !== e.currentTarget) return;
+                        if (e.key === 'Enter' || e.key === ' ') {
+                          e.preventDefault();
+                          handleActivateRecent(entry);
+                        }
+                      }}
+                      className={`search-recent-row group ${isActive ? 'is-active' : ''}`}
                     >
-                      <Clock className="w-3.5 h-3.5 text-surface-500 shrink-0" />
-                      <span className="truncate">{item}</span>
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => setRecentSearches(removeRecentSearch(item))}
-                      aria-label={`Remove ${item} from recent searches`}
-                      className="search-recent-remove"
-                    >
-                      <X className="w-3 h-3" />
-                    </button>
-                  </div>
-                ))}
+                      <div className={`search-recent-art ${isArtist ? 'is-artist' : ''}`}>
+                        {coverSrc ? (
+                          <img src={coverSrc} alt="" loading="lazy" draggable="false" />
+                        ) : (
+                          <div className="w-full h-full flex items-center justify-center bg-white/[0.03]">
+                            {isArtist ? (
+                              <Users className="w-5 h-5 text-surface-500" />
+                            ) : isAlbum ? (
+                              <Disc className="w-5 h-5 text-surface-500" />
+                            ) : (
+                              <Music2 className="w-5 h-5 text-surface-500" />
+                            )}
+                          </div>
+                        )}
+                        {isTrack && (
+                          <span className={`search-song-play ${isActive && isPlaying ? 'is-visible' : ''}`}>
+                            {isActive && isPlaying ? (
+                              <Pause className="w-4 h-4 fill-white text-white" />
+                            ) : (
+                              <Play className="w-4 h-4 fill-white text-white ml-0.5" />
+                            )}
+                          </span>
+                        )}
+                      </div>
+
+                      <div className="min-w-0 flex-1">
+                        <p
+                          className={`text-sm font-medium truncate transition-colors ${
+                            isActive ? 'text-accent font-semibold' : 'text-surface-100 group-hover:text-white'
+                          }`}
+                        >
+                          {entry.title}
+                        </p>
+                        <p className="text-xs text-surface-400 truncate mt-0.5">{subtitle}</p>
+                      </div>
+
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          setRecentSearches(removeRecentSearch(entry.key));
+                        }}
+                        aria-label={`Remove ${entry.title} from recent searches`}
+                        title="Remove from recent searches"
+                        className="search-recent-row-remove"
+                      >
+                        <X className="w-4 h-4" />
+                      </button>
+                    </div>
+                  );
+                })}
               </div>
             </section>
           )}
@@ -872,10 +976,7 @@ export function SearchView({
                     key={g.name}
                     genre={g.name}
                     count={g.track_count}
-                    onClick={() => {
-                      rememberQuery(g.name);
-                      updateQuery(g.name);
-                    }}
+                    onClick={() => updateQuery(g.name)}
                   />
                 ))}
               </div>

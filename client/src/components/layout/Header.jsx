@@ -187,15 +187,16 @@ export function Header({
   );
 
   const activateEntry = (entry) => {
-    const q = (searchQuery || '').trim();
-    if (q) saveRecentSearch(q);
     closeAndBlur();
     if (!entry) return;
     if (entry.type === 'artist') {
+      saveRecentSearch({ type: 'artist', item: entry.item });
       onSelectArtist?.({ id: entry.item.id, name: entry.item.name });
     } else if (entry.type === 'album') {
+      saveRecentSearch({ type: 'album', item: entry.item });
       onSelectAlbum?.(entry.item);
     } else if (entry.type === 'track') {
+      saveRecentSearch({ type: 'track', item: entry.item });
       onPlayTrack?.(entry.item);
     } else if (entry.type === 'all') {
       onSubmitSearch?.(entry.item);
@@ -221,7 +222,6 @@ export function Header({
       }
       const q = (searchQuery || '').trim();
       if (q) {
-        saveRecentSearch(q);
         closeAndBlur();
         onSubmitSearch?.(q);
       }

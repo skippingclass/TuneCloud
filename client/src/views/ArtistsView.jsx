@@ -14,7 +14,7 @@ export function ArtistsView({ onArtistClick }) {
   const [page, setPage] = useLibraryState('ArtistsView.jsx:page', 1);
   const [loading, setLoading] = useState(true);
   const [filter, setFilter] = useLibraryState('ArtistsView.jsx:filter', '');
-  const [sortBy, setSortBy] = useLibraryState('ArtistsView.jsx:sortBy', 'name_asc');
+  const [sortBy, setSortBy] = useLibraryState('ArtistsView.jsx:sortBy', 'track_count');
   const [debouncedQuery, setDebouncedQuery] = useState(filter.trim());
   const [artistImages, setArtistImages] = useState(() => loadArtistImageCache());
 
@@ -142,10 +142,10 @@ export function ArtistsView({ onArtistClick }) {
               label="Sort artists"
               value={sortBy}
               options={[
-                { value: 'name_asc', label: 'Name (A to Z)' },
-                { value: 'name_desc', label: 'Name (Z to A)' },
                 { value: 'track_count', label: 'Most Tracks' },
                 { value: 'album_count', label: 'Most Albums' },
+                { value: 'name_asc', label: 'Name (A to Z)' },
+                { value: 'name_desc', label: 'Name (Z to A)' },
               ]}
               onChange={(value) => { setSortBy(value); setPage(1); }}
             />

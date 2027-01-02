@@ -54,7 +54,8 @@ export function TrackRow({
 
   const { isTrackStarred, toggleFavoriteTrack } = useFavorites();
   const { addToQueue, playNext, togglePlay, currentTrack, isPlaying: actuallyPlaying } = usePlayer();
-  const isCurrent = isCurrentTrack ?? (track.id != null && currentTrack?.id === track.id);
+  const isCurrent = isCurrentTrack ?? isPlaying ?? (track.id != null && currentTrack?.id === track.id);
+  const isActivelyPlaying = Boolean(isCurrent && actuallyPlaying);
   const hasTrackId = track.id != null;
   const starred = hasTrackId ? isTrackStarred(track.id) : false;
   const isAvailable = track.available !== false;
@@ -171,14 +172,12 @@ export function TrackRow({
 
   return (
     <tr
-      className={`track-row group transition-all duration-150 select-none ${
+      className={`track-row group transition-colors duration-150 select-none ${
         !isAvailable ? 'opacity-50 text-surface-400' : ''
       } ${
-        canPlay ? 'hover:bg-white/[0.04] cursor-pointer' : ''
+        canPlay ? 'hover:bg-white/[0.055] cursor-pointer' : ''
       } ${
-        isPlaying
-          ? 'bg-accent/10 text-accent font-medium shadow-[inset_0_0_20px_var(--theme-glow)]'
-          : 'text-surface-200'
+        isCurrent ? 'is-playing text-accent font-medium' : 'text-surface-200'
       } ${selected ? 'is-selected' : ''}`}
       aria-selected={onRowSelect ? selected : undefined}
       tabIndex={onRowSelect ? 0 : undefined}
@@ -196,16 +195,23 @@ export function TrackRow({
         else toast('This track is unavailable: file was not found on disk', 'warning');
       }}
     >
-      {/* Track number / Play button */}
+      {/* Track number / Equalizer visualizer / Play button */}
       <td className="px-3 sm:px-4 py-2.5 text-xs sm:text-sm w-12 text-center relative">
         {selectionMode ? <input type="checkbox" checked={selected} onClick={event => { event.stopPropagation(); onSelect?.(track.id, event); }} onChange={() => {}} aria-label={`Select ${track.title || track.file_name}`} className="track-selection-checkbox" /> : <>
         {showNumber && (
           <span
             className={`track-number inline-flex items-center justify-center w-5 h-5 font-medium ${
-              isPlaying ? 'text-accent' : 'text-surface-500'
-            } ${hover && canPlay ? 'invisible' : ''}`}
+              isCurrent ? 'text-accent font-semibold' : 'text-surface-500'
+            } ${(hover && canPlay) || isActivelyPlaying ? 'invisible' : ''}`}
           >
             {displayIndex != null ? displayIndex : (track.track_number || (index != null ? index + 1 : ''))}
+          </span>
+        )}
+        {isActivelyPlaying && !hover && (
+          <span className="track-eq is-playing" aria-hidden="true">
+            <i />
+            <i />
+            <i />
           </span>
         )}
         {canPlay && (
@@ -217,9 +223,9 @@ export function TrackRow({
             }}
             aria-label={`${isCurrent && actuallyPlaying ? 'Pause' : 'Play'} ${track.title || track.file_name}`}
             className={`track-play absolute inset-0 flex items-center justify-center text-white hover:text-accent transition-opacity ${
-              hover || (!showNumber && isPlaying)
+              hover || (!showNumber && isCurrent && !isActivelyPlaying)
                 ? 'opacity-100'
-                : !showNumber
+                : !showNumber && !isActivelyPlaying
                   ? 'opacity-0 group-hover:opacity-100'
                   : 'opacity-0 pointer-events-none'
             }`}
@@ -227,7 +233,7 @@ export function TrackRow({
             {isCurrent && actuallyPlaying ? (
               <Pause className="w-4 h-4 fill-current text-accent" />
             ) : (
-              <Play className={`w-4 h-4 fill-current ${!showNumber && isPlaying ? 'text-accent' : 'text-white'}`} />
+              <Play className={`w-4 h-4 fill-current ${isCurrent ? 'text-accent' : 'text-white'}`} />
             )}
           </button>
         )}
@@ -255,7 +261,7 @@ export function TrackRow({
 
       {/* Title */}
       <td className="px-3 sm:px-4 py-2.5 text-xs sm:text-sm truncate max-w-xs font-medium">
-        <span className={isPlaying ? 'text-accent font-semibold' : (isAvailable ? 'text-surface-100' : 'text-surface-400')}>
+        <span className={isCurrent ? 'text-accent font-semibold' : (isAvailable ? 'text-surface-100' : 'text-surface-400')}>
           {track.title || track.file_name}
         </span>
         {!isAvailable && (
